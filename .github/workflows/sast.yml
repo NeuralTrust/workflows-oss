@@ -307,7 +307,7 @@ jobs:
           fi
 
       - name: Install Trivy
-        uses: NeuralTrust/workflows-oss/.github/actions/install-trivy@main
+        uses: NeuralTrust/workflows-oss/.github/actions/install-trivy@v1.0.0
 
       # JSON report first with exit-code 0, so the findings table can be rendered
       # even when the blocking table scan below fails the job.
@@ -327,7 +327,7 @@ jobs:
 
       - name: Report HIGH/CRITICAL findings
         if: always()
-        uses: NeuralTrust/workflows-oss/.github/actions/trivy-report@main
+        uses: NeuralTrust/workflows-oss/.github/actions/trivy-report@v1.0.0
         with:
           report_path: trivy-sast.json
           title: Trivy code scan — HIGH/CRITICAL
@@ -533,7 +533,7 @@ jobs:
       - name: GitHub token for private repositories
         id: gh-token
         if: inputs.go_private_modules
-        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@main
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.0.0
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
@@ -616,7 +616,7 @@ jobs:
       - name: GitHub token for private repositories
         id: gh-token
         if: inputs.go_private_modules
-        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@main
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.0.0
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}

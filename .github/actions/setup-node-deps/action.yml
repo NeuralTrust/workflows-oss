@@ -24,7 +24,7 @@
 #
 # Usage:
 #   - name: Install Node dependencies
-#     uses: NeuralTrust/workflows-oss/.github/actions/setup-node-deps@main
+#     uses: NeuralTrust/workflows-oss/.github/actions/setup-node-deps@v1.0.0
 #     with:
 #       working-directory: .
 #       package-manager: npm
