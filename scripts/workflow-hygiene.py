@@ -31,6 +31,10 @@ import sys
 
 WORKFLOWS = pathlib.Path(".github/workflows")
 LOCAL_ACTION = re.compile(r"uses:\s*\./\.github/actions/")
+INTERNAL_ACTION = re.compile(
+    r"uses:\s*NeuralTrust/workflows-oss/\.github/actions/[A-Za-z0-9_-]+@(\S+)"
+)
+RELEASE_REF = re.compile(r"^v\d+\.\d+\.\d+$")
 
 
 def is_reusable(text: str) -> bool:
@@ -56,6 +60,7 @@ def cancelling_concurrency(text: str) -> str | None:
 def main() -> int:
     failures = 0
     checked = 0
+    refs: dict[str, list[str]] = {}
 
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
         text = path.read_text(encoding="utf-8")
@@ -68,10 +73,15 @@ def main() -> int:
                 print(
                     f"::error file={path},line={lineno}::Reusable workflow references a local "
                     "action path (./.github/actions/...). Use "
-                    "NeuralTrust/workflows-oss/.github/actions/<name>@main — local paths resolve "
+                    "NeuralTrust/workflows-oss/.github/actions/<name>@vX.Y.Z — local paths resolve "
                     "against the caller repo and break consumers."
                 )
                 failures += 1
+
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            match = INTERNAL_ACTION.search(line)
+            if match:
+                refs.setdefault(match.group(1), []).append(f"{path}:{lineno}")
 
         offending = cancelling_concurrency(text)
         if offending is not None:
@@ -82,6 +92,20 @@ def main() -> int:
                 "other. Remove it and let the caller declare concurrency."
             )
             failures += 1
+
+    # A caller pins a workflow to a release commit; the actions it calls must be
+    # that release too, so every internal reference is one vX.Y.Z tag
+    # (scripts/pin-release.sh), never a branch.
+    bad = {ref: where for ref, where in refs.items() if not RELEASE_REF.match(ref)}
+    for ref, where in bad.items():
+        for loc in where:
+            print(f"::error file={loc.split(':')[0]}::Internal action pinned to {ref!r}; "
+                  "use a vX.Y.Z release tag (scripts/pin-release.sh).")
+            failures += 1
+    if len(refs) > 1 and not bad:
+        print(f"::error::Internal actions point at different releases: {sorted(refs)}. "
+              "Run scripts/pin-release.sh with one version.")
+        failures += 1
 
     if failures:
         print(f"\n{failures} hygiene failure(s) across {checked} reusable workflow(s).")

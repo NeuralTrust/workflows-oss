@@ -39,7 +39,9 @@ A change here then reaches a repository only through a reviewed bump.
 
 - A reusable workflow runs in the caller's checkout, so it references the
   composite actions by full path
-  (`NeuralTrust/workflows-oss/.github/actions/<name>@main`), never `./`.
+  (`NeuralTrust/workflows-oss/.github/actions/<name>@vX.Y.Z`), never `./`.
+  Every such reference names the same release, so a caller pinned to a
+  release commit runs that release's actions too.
 - Pass inputs and step outputs to shell through `env:`, never by expanding
   `${{ }}` inside `run:`.
 - Grant each job only the permissions it needs.
@@ -48,7 +50,13 @@ Every pull request runs actionlint, the hygiene check
 (`scripts/workflow-hygiene.py`) and zizmor. zizmor runs as a ratchet: the
 finding count per file may go down, never up (`.github/zizmor-baseline.json`).
 
-Releases are `vX.Y.Z` tags on `main`.
+## Releasing
+
+Releases are `vX.Y.Z` tags on `main`, and a tag is never moved.
+
+1. In a pull request, run `scripts/pin-release.sh vX.Y.Z`. It points every
+   internal action reference at the new version.
+2. Merge it, then tag the merge commit `vX.Y.Z` and publish a release.
 
 ## License
 
