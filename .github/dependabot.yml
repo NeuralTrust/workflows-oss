@@ -1,0 +1,37 @@
+# ==============================================================================
+# Dependabot — supply-chain maintenance for this CI repo
+# ==============================================================================
+# The public NeuralTrust repositories consume these reusable workflows and
+# composite actions. Keeping the third-party actions referenced here current
+# (and getting alerted to advisories) protects all of their pipelines.
+#
+# Scope: github-actions across the whole repo ("/") covers both
+# .github/workflows/*.yml and the composite actions under .github/actions/*.
+# ==============================================================================
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Madrid
+    open-pull-requests-limit: 10
+    # Wait a week before proposing a new release. A freshly published tag that
+    # is later yanked (or found compromised) has time to be pulled before it
+    # lands in a PR against the repo every other pipeline depends on.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+    labels:
+      - dependencies
+      - github-actions
+    groups:
+      # Batch low-risk updates into a single PR to reduce review churn.
+      actions-minor-patch:
+        update-types:
+          - minor
+          - patch

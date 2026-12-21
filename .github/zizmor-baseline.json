@@ -1,0 +1,14 @@
+{
+  ".github/actions/setup-kreuzberg/action.yml": {
+    "template-injection": 1
+  },
+  ".github/workflows/ai-release-bump.yml": {
+    "template-injection": 15
+  },
+  ".github/workflows/sast.yml": {
+    "template-injection": 16
+  },
+  ".github/workflows/tests.yml": {
+    "template-injection": 29
+  }
+}

@@ -1,0 +1,1450 @@
+# ==============================================================================
+# Reusable Workflow: Tests & Linting
+# ==============================================================================
+# Generic test runner supporting Go, Python, Node, and Rust.
+# Optional service containers: PostgreSQL, ClickHouse, Redis, Kafka.
+#
+# Usage (minimal):
+#   jobs:
+#     test:
+#       uses: NeuralTrust/workflows-oss/.github/workflows/tests.yml@main
+#       with:
+#         language: go
+#         language_version: '1.27'
+#
+# Usage (with services):
+#   jobs:
+#     test:
+#       uses: NeuralTrust/workflows-oss/.github/workflows/tests.yml@main
+#       with:
+#         language: go
+#         language_version: '1.27'
+#         postgres_enabled: true
+#         postgres_db: my_app
+#         redis_enabled: true
+#         test_command: |
+#           go test -v -race -coverprofile=coverage.txt ./pkg/...
+#           go test -v -race ./tests/functional
+#         coverage_enabled: true
+#       secrets:
+#         DEPLOY_APP_ID: ${{ secrets.DEPLOY_APP_ID }}              # private repos (read-only App token)
+#         DEPLOY_APP_PRIVATE_KEY: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+#         TEST_SECRETS: |
+#           OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}
+#           AWS_ACCESS_KEY=${{ secrets.AWS_ACCESS_KEY }}
+#
+# Usage (with Kreuzberg FFI — Go CGO):
+#   jobs:
+#     test:
+#       uses: NeuralTrust/workflows-oss/.github/workflows/tests.yml@main
+#       with:
+#         language: go
+#         language_version: '1.27'
+#         kreuzberg_enabled: true
+#         kreuzberg_version: 'v4.1.0'
+#
+# Usage (Go + integration-tagged lint + SQL migrations):
+#   jobs:
+#     test:
+#       uses: NeuralTrust/workflows-oss/.github/workflows/tests.yml@main
+#       with:
+#         language: go
+#         language_version: '1.27'
+#         golangci_extra_build_tags: integration
+#         sqlfluff_enabled: true
+#         sqlfluff_paths: internal/infra/migrations
+#
+# Usage (version read from a file, pnpm workspace):
+#   jobs:
+#     go:
+#       uses: NeuralTrust/workflows-oss/.github/workflows/tests.yml@main
+#       with:
+#         language: go
+#         language_version_file: services/go.mod
+#         working_directory: services
+#     web:
+#       uses: NeuralTrust/workflows-oss/.github/workflows/tests.yml@main
+#       with:
+#         language: node
+#         language_version: '22'
+#         node_package_manager: pnpm
+#         lint_command: pnpm --filter @acme/web lint
+#         test_command: pnpm --filter @acme/web test
+# ==============================================================================
+
+name: Tests
+
+on:
+  workflow_call:
+    inputs:
+      # ======================================================================
+      # Language
+      # ======================================================================
+      language:
+        description: 'Programming language: go, python, node, rust'
+        required: true
+        type: string
+      language_version:
+        description: 'Language version (e.g., 1.27, 3.12, 22, 1.78). Set this or language_version_file; this one wins when both are set.'
+        required: false
+        type: string
+        default: ''
+      language_version_file:
+        description: >
+          File the language version is read from, relative to the repository root
+          (e.g. services/go.mod, .nvmrc, .python-version), so the version lives in
+          one place. Go, Node and Python only.
+        required: false
+        type: string
+        default: ''
+      node_package_manager:
+        description: 'Node package manager: npm or pnpm. Drives setup, cache, install and the default lint and test commands.'
+        required: false
+        type: string
+        default: 'npm'
+      pnpm_version:
+        description: 'pnpm version; empty reads the packageManager field of working_directory/package.json'
+        required: false
+        type: string
+        default: ''
+      node_modules_cache:
+        description: >
+          Node only. Cache working_directory/node_modules keyed on the lockfile (plus
+          node_modules_cache_extra_key_files), so jobs skip the install when nothing changed.
+          Not for workspaces with nested node_modules folders.
+        required: false
+        type: boolean
+        default: false
+      node_modules_cache_extra_key_files:
+        description: 'Files hashed into the node_modules cache key on top of the lockfile (always included), one per line, relative to working_directory: anything an install generates into node_modules from, e.g. prisma/schema.prisma'
+        required: false
+        type: string
+        default: ''
+
+      # ======================================================================
+      # Testing
+      # ======================================================================
+      test_enabled:
+        description: 'Enable test execution'
+        required: false
+        type: boolean
+        default: true
+      test_command:
+        description: 'Custom test command (auto-detected per language if empty)'
+        required: false
+        type: string
+        default: ''
+      working_directory:
+        description: 'Working directory for all commands'
+        required: false
+        type: string
+        default: '.'
+      setup_commands:
+        description: 'Commands to run before tests (e.g., copy env files, install system deps)'
+        required: false
+        type: string
+        default: ''
+      uv_sync_args:
+        description: 'Arguments passed to `uv sync` for Python projects (default installs all extras and groups)'
+        required: false
+        type: string
+        default: '--frozen --all-extras --all-groups'
+
+      # ======================================================================
+      # Test sharding (opt-in)
+      # ======================================================================
+      test_shards:
+        description: >
+          ⚠️ Node only!! Split the test job into this many parallel jobs (1-8). 1 keeps
+          a single Test job. Above 1, each shard gets TEST_SHARD_INDEX and
+          TEST_SHARD_TOTAL, and a "Test reports" job merges the shard reports. The
+          defaults run Vitest; another runner sets test_command, test_report_path
+          and test_merge_command.
+        required: false
+        type: number
+        default: 1
+      test_report_path:
+        description: '⚠️ Node, sharded runs only: folder each shard writes its report to, relative to working_directory'
+        required: false
+        type: string
+        default: '.vitest-reports'
+      test_merge_command:
+        description: '⚠️ Node, sharded runs only: command that merges the shard reports in test_report_path; empty runs `vitest --merge-reports` (npx or pnpm exec)'
+        required: false
+        type: string
+        default: ''
+
+      # ======================================================================
+      # Linting
+      # ======================================================================
+      lint_enabled:
+        description: 'Enable linting'
+        required: false
+        type: boolean
+        default: true
+      lint_command:
+        description: 'Custom lint command (auto-detected per language if empty)'
+        required: false
+        type: string
+        default: ''
+      ty_enabled:
+        description: 'Run Astral ty in the default Python lint command (preview type checker)'
+        required: false
+        type: boolean
+        default: false
+      typecheck_enabled:
+        description: >
+          Node only. Run a type-check in its own "Typecheck (node)" job, in parallel with
+          Lint and Test, so a type error fails the pull request instead of a later build.
+        required: false
+        type: boolean
+        default: false
+      typecheck_command:
+        description: 'Command for the Typecheck job; empty runs tsc --noEmit with the installed TypeScript'
+        required: false
+        type: string
+        default: ''
+      golangci_extra_build_tags:
+        description: >
+          Optional extra golangci-lint pass for Go when lint_command is empty.
+          Value is passed to --build-tags (e.g. integration). Empty disables
+          the extra pass.
+        required: false
+        type: string
+        default: ''
+      golangci_version:
+        description: 'golangci-lint version compiled with the active Go toolchain'
+        required: false
+        type: string
+        # v2.14.0 is the first release on golang.org/x/tools v0.50.0, which reads
+        # the export data version 5 that go1.27.2 writes; older releases fail
+        # every package with "export data version 5 is greater than maximum
+        # supported version 4" (typecheck).
+        default: 'v2.14.0'
+      go_experiment:
+        description: 'Optional GOEXPERIMENT value used by Go lint and test jobs'
+        required: false
+        type: string
+        default: ''
+      go_race_cache:
+        description: >
+          Go tests only. Carry the Go build cache (race and cover builds included) and
+          the module cache across runs in the Test job, replacing setup-go's cache
+          there, and run tests with -count=1 so a restored cache never replays cached
+          test results. Saved by push, schedule and workflow_dispatch runs that pass;
+          pull_request runs only restore. Call tests.yml on pushes to the dev branch
+          so PRs into it start warm.
+        required: false
+        type: boolean
+        default: false
+      go_race_cache_key:
+        description: 'Extra text hashed into the Go race cache key. The test command, working directory and GOEXPERIMENT are already in it; use this only when two caller jobs share all three'
+        required: false
+        type: string
+        default: ''
+      sqlfluff_enabled:
+        description: 'Run sqlfluff on SQL migration paths after the default lint steps'
+        required: false
+        type: boolean
+        default: false
+      sqlfluff_paths:
+        description: 'Space-separated paths passed to sqlfluff lint (relative to working_directory)'
+        required: false
+        type: string
+        default: ''
+      sqlfluff_version:
+        description: 'sqlfluff package version'
+        required: false
+        type: string
+        default: '4.2.1'
+      sqlfluff_python_version:
+        description: 'Python version used to install and run sqlfluff'
+        required: false
+        type: string
+        default: '3.13'
+
+      # ======================================================================
+      # Coverage
+      # ======================================================================
+      coverage_enabled:
+        description: 'Generate and display coverage report in job summary'
+        required: false
+        type: boolean
+        default: false
+      coverage_file:
+        description: 'Path to coverage file (relative to working_directory)'
+        required: false
+        type: string
+        default: 'coverage.txt'
+
+      # ======================================================================
+      # Go-specific
+      # ======================================================================
+      go_private_modules:
+        description: 'Enable private Go module access for github.com/NeuralTrust/*'
+        required: false
+        type: boolean
+        default: false
+
+      # ======================================================================
+      # Kreuzberg FFI + Tesseract (Go CGO)
+      # ======================================================================
+      kreuzberg_enabled:
+        description: 'Install Kreuzberg FFI + Tesseract OCR before tests (for Go CGO builds)'
+        required: false
+        type: boolean
+        default: false
+      kreuzberg_version:
+        description: 'Kreuzberg FFI release version'
+        required: false
+        type: string
+        default: 'v4.1.0'
+
+      # ======================================================================
+      # Services: PostgreSQL
+      # ======================================================================
+      postgres_enabled:
+        description: 'Start PostgreSQL service container'
+        required: false
+        type: boolean
+        default: false
+      postgres_version:
+        description: 'PostgreSQL Docker image version'
+        required: false
+        type: string
+        default: '16'
+      postgres_db:
+        description: 'PostgreSQL database name'
+        required: false
+        type: string
+        default: 'testdb'
+      postgres_user:
+        description: 'PostgreSQL user'
+        required: false
+        type: string
+        default: 'postgres'
+      postgres_password:
+        description: 'PostgreSQL password'
+        required: false
+        type: string
+        default: 'postgres'
+
+      # ======================================================================
+      # Services: ClickHouse
+      # ======================================================================
+      clickhouse_enabled:
+        description: 'Start ClickHouse service container'
+        required: false
+        type: boolean
+        default: false
+      clickhouse_version:
+        description: 'ClickHouse Docker image version'
+        required: false
+        type: string
+        default: '24'
+
+      # ======================================================================
+      # Services: Redis
+      # ======================================================================
+      redis_enabled:
+        description: 'Start Redis service container'
+        required: false
+        type: boolean
+        default: false
+      redis_version:
+        description: 'Redis Docker image version'
+        required: false
+        type: string
+        default: '7'
+
+      # ======================================================================
+      # Services: Kafka (KRaft mode, no Zookeeper)
+      # ======================================================================
+      kafka_enabled:
+        description: 'Start Kafka service container (KRaft mode)'
+        required: false
+        type: boolean
+        default: false
+      kafka_version:
+        description: 'Confluent Kafka Docker image version'
+        required: false
+        type: string
+        default: '7.6.0'
+
+    secrets:
+      DEPLOY_APP_ID:
+        required: false
+        description: 'GitHub App id (neuraltrust-deploy). Mints a read-only token for the private NeuralTrust repositories.'
+      DEPLOY_APP_PRIVATE_KEY:
+        required: false
+        description: 'Private key for DEPLOY_APP_ID.'
+      GH_TOKEN:
+        required: false
+        description: 'Deprecated: PAT used for private repositories only when DEPLOY_APP_* is not passed (AUT-1547).'
+      TEST_SECRETS:
+        required: false
+        description: 'Additional secrets as KEY=VALUE pairs (one per line), exported as env vars'
+
+# No workflow-level `concurrency:` here — a reusable workflow cannot key a group
+# per calling job (github.run_id/workflow/ref are identical across sibling and
+# matrix jobs), so siblings would cancel each other. Callers declare their own.
+
+jobs:
+  # ============================================================================
+  # Lint
+  # ============================================================================
+  lint:
+    name: Lint (${{ inputs.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: inputs.lint_enabled
+    env:
+      GOEXPERIMENT: ${{ inputs.go_experiment }}
+    permissions:
+      contents: read
+
+    steps:
+      - name: GitHub token for private repositories
+        id: gh-token
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@main
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          fallback_token: ${{ secrets.GH_TOKEN }}
+          repositories: '*'
+          permission_contents: read
+          purpose: private module access
+
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Validate language inputs
+        env:
+          LANGUAGE: ${{ inputs.language }}
+          LANGUAGE_VERSION: ${{ inputs.language_version }}
+          LANGUAGE_VERSION_FILE: ${{ inputs.language_version_file }}
+          NODE_PACKAGE_MANAGER: ${{ inputs.node_package_manager }}
+        run: |
+          if [ -z "$LANGUAGE_VERSION" ] && [ -z "$LANGUAGE_VERSION_FILE" ]; then
+            echo "::error::Set language_version or language_version_file."
+            exit 1
+          fi
+          if [ -z "$LANGUAGE_VERSION" ] && [ "$LANGUAGE" = "rust" ]; then
+            echo "::error::language_version_file is not supported for rust; set language_version."
+            exit 1
+          fi
+          if [ -n "$LANGUAGE_VERSION_FILE" ] && [ ! -f "$LANGUAGE_VERSION_FILE" ]; then
+            echo "::error::language_version_file '$LANGUAGE_VERSION_FILE' does not exist."
+            exit 1
+          fi
+          if [ "$LANGUAGE" = "node" ]; then
+            case "$NODE_PACKAGE_MANAGER" in
+              npm|pnpm) ;;
+              *) echo "::error::node_package_manager must be npm or pnpm, got '$NODE_PACKAGE_MANAGER'."; exit 1 ;;
+            esac
+          fi
+
+      - name: Configure private repository access
+        env:
+          TOKEN: ${{ steps.gh-token.outputs.token }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
+          fi
+
+      # ---- Go ----
+      - name: Set up Go
+        id: setup-go
+        if: inputs.language == 'go'
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ inputs.language_version }}
+          go-version-file: ${{ inputs.language_version_file }}
+          # Callers pin the minor line (e.g. '1.27'), so resolve it to the newest
+          # patch instead of reusing whatever 1.27.x the runner has cached.
+          check-latest: true
+          cache: true
+
+      - name: Configure private Go modules
+        if: inputs.language == 'go' && inputs.go_private_modules
+        env:
+          TOKEN: ${{ steps.gh-token.outputs.token }}
+        run: |
+          {
+            echo "GOPRIVATE=github.com/NeuralTrust/*"
+            echo "GONOPROXY=github.com/NeuralTrust/*"
+            echo "GONOSUMDB=github.com/NeuralTrust/*"
+            echo "GIT_TERMINAL_PROMPT=0"
+          } >> "$GITHUB_ENV"
+          git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
+          git config --global credential.helper store
+          echo "https://${TOKEN}@github.com" > ~/.git-credentials
+          chmod 600 ~/.git-credentials
+          echo "machine github.com login ${TOKEN} password x-oauth-basic" > ~/.netrc
+          chmod 600 ~/.netrc
+
+      - name: Install Go dependencies
+        if: inputs.language == 'go'
+        working-directory: ${{ inputs.working_directory }}
+        run: go mod download
+
+      # ---- Kreuzberg FFI + Tesseract (lint needs CGO for compilation) ----
+      - name: Setup Kreuzberg FFI and Tesseract
+        if: inputs.language == 'go' && inputs.kreuzberg_enabled
+        uses: NeuralTrust/workflows-oss/.github/actions/setup-kreuzberg@main
+        with:
+          version: ${{ inputs.kreuzberg_version }}
+
+      # golangci-lint is built with the active toolchain (see golangci_version).
+      # The binary is cached per golangci-lint and Go version, so most runs skip
+      # the build; a cold build retries, since a single proxy.golang.org reset
+      # used to fail the whole lint job. Saved right after the build, so a run
+      # whose lint fails still keeps it.
+      - name: Restore golangci-lint binary
+        id: golangci-bin
+        if: inputs.language == 'go' && inputs.lint_command == ''
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/golangci-lint-bin
+          key: golangci-lint-bin-${{ runner.os }}-${{ runner.arch }}-${{ inputs.golangci_version }}-go${{ steps.setup-go.outputs.go-version }}
+
+      - name: Build golangci-lint
+        if: inputs.language == 'go' && inputs.lint_command == '' && steps.golangci-bin.outputs.cache-hit != 'true'
+        env:
+          GOLANGCI_VERSION: ${{ inputs.golangci_version }}
+        run: |
+          export GOBIN="$HOME/.cache/golangci-lint-bin"
+          for attempt in 1 2 3 4 5; do
+            go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_VERSION}" && exit 0
+            [ "$attempt" -lt 5 ] || break
+            echo "::warning::go install golangci-lint failed (attempt ${attempt}/5), retrying"
+            sleep $((attempt * 15))
+          done
+          echo "::error::Could not build golangci-lint ${GOLANGCI_VERSION} after 5 attempts."
+          exit 1
+
+      - name: Save golangci-lint binary
+        if: inputs.language == 'go' && inputs.lint_command == '' && steps.golangci-bin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/golangci-lint-bin
+          key: ${{ steps.golangci-bin.outputs.cache-primary-key }}
+
+      - name: Put golangci-lint on PATH
+        if: inputs.language == 'go' && inputs.lint_command == ''
+        run: |
+          echo "$HOME/.cache/golangci-lint-bin" >> "$GITHUB_PATH"
+          "$HOME/.cache/golangci-lint-bin/golangci-lint" version
+
+      - name: Run Go lint (default)
+        if: inputs.language == 'go' && inputs.lint_command == ''
+        uses: golangci/golangci-lint-action@v9
+        with:
+          install-mode: none
+          working-directory: ${{ inputs.working_directory }}
+          args: --timeout=10m ./...
+
+      - name: Run Go lint (extra build tags)
+        if: inputs.language == 'go' && inputs.lint_command == '' && inputs.golangci_extra_build_tags != ''
+        uses: golangci/golangci-lint-action@v9
+        with:
+          install-mode: none
+          working-directory: ${{ inputs.working_directory }}
+          args: --timeout=10m --build-tags=${{ inputs.golangci_extra_build_tags }} ./...
+
+      - name: Set up Python (sqlfluff)
+        if: inputs.sqlfluff_enabled && inputs.sqlfluff_paths != ''
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.sqlfluff_python_version }}
+
+      - name: Run sqlfluff
+        if: inputs.sqlfluff_enabled && inputs.sqlfluff_paths != ''
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          SQLFLUFF_VERSION: ${{ inputs.sqlfluff_version }}
+          SQLFLUFF_PATHS: ${{ inputs.sqlfluff_paths }}
+        run: |
+          pip install "sqlfluff==${SQLFLUFF_VERSION}"
+          # Paths are caller-controlled; space-separated list from sqlfluff_paths.
+          # shellcheck disable=SC2086
+          sqlfluff lint ${SQLFLUFF_PATHS}
+
+      # ---- Python ----
+      - name: Set up Python
+        if: inputs.language == 'python'
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.language_version }}
+          python-version-file: ${{ inputs.language_version_file }}
+
+      - name: Install uv
+        if: inputs.language == 'python'
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install Python dependencies
+        if: inputs.language == 'python'
+        working-directory: ${{ inputs.working_directory }}
+        run: uv sync ${{ inputs.uv_sync_args }}
+
+      - name: Run Python lint (default)
+        if: inputs.language == 'python' && inputs.lint_command == ''
+        working-directory: ${{ inputs.working_directory }}
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+          if [ "${{ inputs.ty_enabled }}" = "true" ]; then
+            uv run ty check .
+          fi
+
+      # ---- Node ----
+      - name: Set up Node project
+        if: inputs.language == 'node'
+        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@main
+        with:
+          node-version: ${{ inputs.language_version }}
+          node-version-file: ${{ inputs.language_version_file }}
+          package-manager: ${{ inputs.node_package_manager }}
+          pnpm-version: ${{ inputs.pnpm_version }}
+          working-directory: ${{ inputs.working_directory }}
+          node-modules-cache: ${{ inputs.node_modules_cache }}
+          extra-key-files: ${{ inputs.node_modules_cache_extra_key_files }}
+
+      - name: Run Node lint (default)
+        if: inputs.language == 'node' && inputs.lint_command == ''
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          PACKAGE_MANAGER: ${{ inputs.node_package_manager }}
+        run: |
+          if [ "$PACKAGE_MANAGER" = "pnpm" ]; then
+            pnpm exec eslint .
+          else
+            npx eslint .
+          fi
+
+      # ---- Rust ----
+      - name: Set up Rust
+        if: inputs.language == 'rust'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ inputs.language_version }}
+          components: clippy, rustfmt
+
+      - name: Cache Rust dependencies
+        if: inputs.language == 'rust'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-lint-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-lint-
+
+      - name: Run Rust lint (default)
+        if: inputs.language == 'rust' && inputs.lint_command == ''
+        working-directory: ${{ inputs.working_directory }}
+        run: |
+          cargo fmt --check
+          cargo clippy -- -D warnings
+
+      # ---- Custom lint command ----
+      - name: Run custom lint
+        if: inputs.lint_command != ''
+        working-directory: ${{ inputs.working_directory }}
+        run: ${{ inputs.lint_command }}
+
+      - name: Summary
+        if: always()
+        env:
+          SUMMARY_GOLANGCI_VERSION: ${{ inputs.language == 'go' && inputs.golangci_version || '—' }}
+          SUMMARY_GOEXPERIMENT: ${{ inputs.go_experiment != '' && inputs.go_experiment || '—' }}
+          SUMMARY_LANGUAGE: ${{ inputs.language }}
+          SUMMARY_LANGUAGE_VERSION: ${{ inputs.language_version != '' && inputs.language_version || format('from {0}', inputs.language_version_file) }}
+          SUMMARY_NODE_PACKAGE_MANAGER: ${{ inputs.language == 'node' && format(' ({0})', inputs.node_package_manager) || '' }}
+        run: |
+          {
+            echo "## Lint (${{ inputs.language }})"
+            echo ""
+            echo "- **Language:** ${SUMMARY_LANGUAGE} ${SUMMARY_LANGUAGE_VERSION}${SUMMARY_NODE_PACKAGE_MANAGER}"
+            echo "- **Custom command:** ${{ inputs.lint_command != '' && 'Yes' || 'Default' }}"
+            echo "- **golangci-lint:** ${SUMMARY_GOLANGCI_VERSION}"
+            echo "- **GOEXPERIMENT:** ${SUMMARY_GOEXPERIMENT}"
+            echo "- **golangci extra build tags:** ${{ inputs.golangci_extra_build_tags != '' && inputs.golangci_extra_build_tags || '—' }}"
+            echo "- **sqlfluff:** ${{ inputs.sqlfluff_enabled && inputs.sqlfluff_paths != '' && format('✓ ({0})', inputs.sqlfluff_paths) || '—' }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ============================================================================
+  # Typecheck (Node, opt-in)
+  # ============================================================================
+  # Its own job so it runs in parallel with Lint and Test instead of adding to
+  # either. Installs the same way as Lint, so node_modules_cache applies too.
+  typecheck:
+    name: Typecheck (${{ inputs.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: inputs.typecheck_enabled
+    permissions:
+      contents: read
+    steps:
+      - name: GitHub token for private repositories
+        id: gh-token
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@main
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          fallback_token: ${{ secrets.GH_TOKEN }}
+          repositories: '*'
+          permission_contents: read
+          purpose: private module access
+
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Validate inputs
+        env:
+          LANGUAGE: ${{ inputs.language }}
+          LANGUAGE_VERSION: ${{ inputs.language_version }}
+          LANGUAGE_VERSION_FILE: ${{ inputs.language_version_file }}
+          NODE_PACKAGE_MANAGER: ${{ inputs.node_package_manager }}
+        run: |
+          if [ "$LANGUAGE" != "node" ]; then
+            echo "::error::typecheck_enabled is Node only, got language '$LANGUAGE'."
+            exit 1
+          fi
+          if [ -z "$LANGUAGE_VERSION" ] && [ -z "$LANGUAGE_VERSION_FILE" ]; then
+            echo "::error::Set language_version or language_version_file."
+            exit 1
+          fi
+          if [ -n "$LANGUAGE_VERSION_FILE" ] && [ ! -f "$LANGUAGE_VERSION_FILE" ]; then
+            echo "::error::language_version_file '$LANGUAGE_VERSION_FILE' does not exist."
+            exit 1
+          fi
+          case "$NODE_PACKAGE_MANAGER" in
+            npm|pnpm) ;;
+            *) echo "::error::node_package_manager must be npm or pnpm, got '$NODE_PACKAGE_MANAGER'."; exit 1 ;;
+          esac
+
+      - name: Configure private repository access
+        env:
+          TOKEN: ${{ steps.gh-token.outputs.token }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
+          fi
+
+      - name: Set up Node project
+        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@main
+        with:
+          node-version: ${{ inputs.language_version }}
+          node-version-file: ${{ inputs.language_version_file }}
+          package-manager: ${{ inputs.node_package_manager }}
+          pnpm-version: ${{ inputs.pnpm_version }}
+          working-directory: ${{ inputs.working_directory }}
+          node-modules-cache: ${{ inputs.node_modules_cache }}
+          extra-key-files: ${{ inputs.node_modules_cache_extra_key_files }}
+
+      # The caller's command goes through env, not ${{ }} in the script.
+      - name: Run typecheck
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          PACKAGE_MANAGER: ${{ inputs.node_package_manager }}
+          TYPECHECK_COMMAND: ${{ inputs.typecheck_command }}
+        run: |
+          if [ -n "$TYPECHECK_COMMAND" ]; then
+            eval "$TYPECHECK_COMMAND"
+          elif [ "$PACKAGE_MANAGER" = "pnpm" ]; then
+            pnpm exec tsc --noEmit
+          else
+            npx --no-install tsc --noEmit
+          fi
+
+  # ============================================================================
+  # Test
+  # ============================================================================
+  # With the default test_shards: 1 the matrix has one entry and the job keeps its
+  # plain "Test (<language>)" name. The name references matrix.shard in both
+  # branches so GitHub never appends the matrix value to it.
+  test:
+    name: ${{ inputs.test_shards > 1 && format('Test ({0}) {1}/{2}', inputs.language, matrix.shard, inputs.test_shards) || format('Test ({0})', inputs.language) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    if: inputs.test_enabled
+    strategy:
+      fail-fast: false
+      matrix:
+        # Expressions have no ranges or arithmetic, so look the shard list up.
+        shard: ${{ fromJSON('{"1":[1],"2":[1,2],"3":[1,2,3],"4":[1,2,3,4],"5":[1,2,3,4,5],"6":[1,2,3,4,5,6],"7":[1,2,3,4,5,6,7],"8":[1,2,3,4,5,6,7,8]}')[format('{0}', inputs.test_shards)] }}
+    env:
+      GOEXPERIMENT: ${{ inputs.go_experiment }}
+      TEST_SHARD_INDEX: ${{ matrix.shard }}
+      TEST_SHARD_TOTAL: ${{ inputs.test_shards }}
+    permissions:
+      contents: read
+
+    steps:
+      - name: GitHub token for private repositories
+        id: gh-token
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@main
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          fallback_token: ${{ secrets.GH_TOKEN }}
+          repositories: '*'
+          permission_contents: read
+          purpose: private module access
+
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Validate language inputs
+        env:
+          LANGUAGE: ${{ inputs.language }}
+          LANGUAGE_VERSION: ${{ inputs.language_version }}
+          LANGUAGE_VERSION_FILE: ${{ inputs.language_version_file }}
+          NODE_PACKAGE_MANAGER: ${{ inputs.node_package_manager }}
+        run: |
+          if [ -z "$LANGUAGE_VERSION" ] && [ -z "$LANGUAGE_VERSION_FILE" ]; then
+            echo "::error::Set language_version or language_version_file."
+            exit 1
+          fi
+          if [ -z "$LANGUAGE_VERSION" ] && [ "$LANGUAGE" = "rust" ]; then
+            echo "::error::language_version_file is not supported for rust; set language_version."
+            exit 1
+          fi
+          if [ -n "$LANGUAGE_VERSION_FILE" ] && [ ! -f "$LANGUAGE_VERSION_FILE" ]; then
+            echo "::error::language_version_file '$LANGUAGE_VERSION_FILE' does not exist."
+            exit 1
+          fi
+          if [ "$LANGUAGE" = "node" ]; then
+            case "$NODE_PACKAGE_MANAGER" in
+              npm|pnpm) ;;
+              *) echo "::error::node_package_manager must be npm or pnpm, got '$NODE_PACKAGE_MANAGER'."; exit 1 ;;
+            esac
+          fi
+
+      - name: Configure private repository access
+        env:
+          TOKEN: ${{ steps.gh-token.outputs.token }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
+          fi
+
+      - name: Validate shard inputs
+        if: inputs.test_shards > 1
+        env:
+          COVERAGE_ENABLED: ${{ inputs.coverage_enabled }}
+          LANGUAGE: ${{ inputs.language }}
+          TEST_REPORT_PATH: ${{ inputs.test_report_path }}
+        run: |
+          if [ "$LANGUAGE" != "node" ]; then
+            echo "::error::test_shards > 1 is only supported for language: node, got '$LANGUAGE'."
+            exit 1
+          fi
+          # Every shard would upload the same coverage artifact name (rejected
+          # by upload-artifact), and each file would only hold one shard's part.
+          if [ "$COVERAGE_ENABLED" = "true" ]; then
+            echo "::error::coverage_enabled is not supported with test_shards > 1: coverage is not merged across shards."
+            exit 1
+          fi
+          if [ -z "$TEST_REPORT_PATH" ]; then
+            echo "::error::test_shards > 1 needs test_report_path, the folder each shard writes its report to."
+            exit 1
+          fi
+          echo "Running shard ${TEST_SHARD_INDEX}/${TEST_SHARD_TOTAL}"
+
+      # ================================================================
+      # Start service containers
+      # ================================================================
+      - name: Start PostgreSQL
+        if: inputs.postgres_enabled
+        run: |
+          docker run -d --name postgres \
+            -p 5432:5432 \
+            -e POSTGRES_PASSWORD=${{ inputs.postgres_password }} \
+            -e POSTGRES_USER=${{ inputs.postgres_user }} \
+            -e POSTGRES_DB=${{ inputs.postgres_db }} \
+            --health-cmd "pg_isready -U ${{ inputs.postgres_user }}" \
+            --health-interval 5s \
+            --health-timeout 3s \
+            --health-retries 10 \
+            postgres:${{ inputs.postgres_version }}
+
+      - name: Start ClickHouse
+        if: inputs.clickhouse_enabled
+        run: |
+          docker run -d --name clickhouse \
+            -p 8123:8123 \
+            -p 9000:9000 \
+            --ulimit nofile=262144:262144 \
+            clickhouse/clickhouse-server:${{ inputs.clickhouse_version }}
+
+      - name: Start Redis
+        if: inputs.redis_enabled
+        run: |
+          docker run -d --name redis \
+            -p 6379:6379 \
+            redis:${{ inputs.redis_version }}
+
+      - name: Start Kafka (KRaft)
+        if: inputs.kafka_enabled
+        run: |
+          docker run -d --name kafka \
+            -p 9092:9092 \
+            -p 9093:9093 \
+            -e KAFKA_NODE_ID=1 \
+            -e KAFKA_PROCESS_ROLES=controller,broker \
+            -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER \
+            -e KAFKA_LISTENERS=PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093 \
+            -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT \
+            -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@127.0.0.1:9093 \
+            -e KAFKA_INTER_BROKER_LISTENER_NAME=PLAINTEXT \
+            -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://127.0.0.1:9092 \
+            -e KAFKA_CLUSTER_ID=MkU3OEVBNTcwNTJENDM2Qk \
+            -e CLUSTER_ID=MkU3OEVBNTcwNTJENDM2Qk \
+            -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 \
+            -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 \
+            -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 \
+            -e KAFKA_NUM_PARTITIONS=1 \
+            -e KAFKA_LOG_DIRS=/tmp/kraft-combined-logs \
+            -e KAFKA_AUTO_CREATE_TOPICS_ENABLE=true \
+            confluentinc/cp-kafka:${{ inputs.kafka_version }}
+
+      - name: Wait for services
+        if: inputs.postgres_enabled || inputs.clickhouse_enabled || inputs.redis_enabled || inputs.kafka_enabled
+        run: |
+          wait_for() {
+            local name="$1" cmd="$2" max="$3"
+            echo "Waiting for ${name}..."
+            for i in $(seq 1 "$max"); do
+              if eval "$cmd" > /dev/null 2>&1; then
+                echo "${name} is ready!"
+                return 0
+              fi
+              [ "$i" -eq "$max" ] && echo "${name} failed to start after ${max}s" && exit 1
+              sleep 1
+            done
+          }
+
+          if [ "${{ inputs.postgres_enabled }}" = "true" ]; then
+            wait_for "PostgreSQL" "docker exec postgres pg_isready -U ${{ inputs.postgres_user }}" 60
+          fi
+
+          if [ "${{ inputs.clickhouse_enabled }}" = "true" ]; then
+            wait_for "ClickHouse" "curl -sf http://localhost:8123/ping" 60
+          fi
+
+          if [ "${{ inputs.redis_enabled }}" = "true" ]; then
+            wait_for "Redis" "docker exec redis redis-cli ping" 30
+          fi
+
+          if [ "${{ inputs.kafka_enabled }}" = "true" ]; then
+            wait_for "Kafka" "docker exec kafka bash -c 'echo > /dev/tcp/127.0.0.1/9092'" 90
+          fi
+
+          echo "All services ready!"
+
+      - name: Export service environment variables
+        if: inputs.postgres_enabled || inputs.clickhouse_enabled || inputs.redis_enabled || inputs.kafka_enabled
+        run: |
+          if [ "${{ inputs.postgres_enabled }}" = "true" ]; then
+            {
+              echo "POSTGRES_HOST=localhost"
+              echo "POSTGRES_PORT=5432"
+              echo "POSTGRES_USER=${{ inputs.postgres_user }}"
+              echo "POSTGRES_PASSWORD=${{ inputs.postgres_password }}"
+              echo "POSTGRES_DB=${{ inputs.postgres_db }}"
+              echo "DATABASE_URL=postgresql://${{ inputs.postgres_user }}:${{ inputs.postgres_password }}@localhost:5432/${{ inputs.postgres_db }}?sslmode=disable"
+            } >> "$GITHUB_ENV"
+          fi
+
+          if [ "${{ inputs.clickhouse_enabled }}" = "true" ]; then
+            {
+              echo "CLICKHOUSE_HOST=localhost"
+              echo "CLICKHOUSE_PORT=9000"
+              echo "CLICKHOUSE_HTTP_PORT=8123"
+              echo "CLICKHOUSE_URL=http://localhost:8123"
+            } >> "$GITHUB_ENV"
+          fi
+
+          if [ "${{ inputs.redis_enabled }}" = "true" ]; then
+            {
+              echo "REDIS_HOST=localhost"
+              echo "REDIS_PORT=6379"
+              echo "REDIS_URL=redis://localhost:6379"
+            } >> "$GITHUB_ENV"
+          fi
+
+          if [ "${{ inputs.kafka_enabled }}" = "true" ]; then
+            {
+              echo "KAFKA_SERVER=localhost:9092"
+              echo "KAFKA_BOOTSTRAP_SERVERS=localhost:9092"
+            } >> "$GITHUB_ENV"
+          fi
+
+      # ================================================================
+      # Language setup
+      # ================================================================
+
+      # ---- Go ----
+      - name: Set up Go
+        if: inputs.language == 'go'
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ inputs.language_version }}
+          go-version-file: ${{ inputs.language_version_file }}
+          # Callers pin the minor line (e.g. '1.27'), so resolve it to the newest
+          # patch instead of reusing whatever 1.27.x the runner has cached.
+          check-latest: true
+          # setup-go's cache is written once per go.sum and never refreshed, and it
+          # holds the build cache too, so with go_race_cache it would only store a
+          # second, stale copy of what the race cache below carries.
+          cache: ${{ !inputs.go_race_cache }}
+
+      # The key names the resolved toolchain, not the requested '1.27': with
+      # check-latest a new patch release invalidates every build action, and a
+      # key that did not change would keep restoring a cache nothing reads. The
+      # variant hash separates caller jobs that compile different things.
+      - name: Compute Go race cache key
+        if: inputs.language == 'go' && inputs.go_race_cache
+        id: go-race-key
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          TEST_COMMAND: ${{ inputs.test_command }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          GO_EXPERIMENT: ${{ inputs.go_experiment }}
+          EXTRA_KEY: ${{ inputs.go_race_cache_key }}
+        run: |
+          set -euo pipefail
+          variant="$(printf '%s\n' "$TEST_COMMAND" "$WORKING_DIRECTORY" "$GO_EXPERIMENT" "$EXTRA_KEY" | sha256sum | cut -c1-12)"
+          {
+            echo "prefix=go-race-${RUNNER_OS}-${RUNNER_ARCH}-$(go env GOVERSION)-${variant}"
+            echo "gocache=$(go env GOCACHE)"
+            echo "gomodcache=$(go env GOMODCACHE)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore Go race build cache
+        if: inputs.language == 'go' && inputs.go_race_cache
+        id: go-race-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ steps.go-race-key.outputs.gocache }}
+            ${{ steps.go-race-key.outputs.gomodcache }}
+          key: ${{ steps.go-race-key.outputs.prefix }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ steps.go-race-key.outputs.prefix }}-${{ hashFiles('**/go.sum') }}-
+            ${{ steps.go-race-key.outputs.prefix }}-
+
+      - name: Never replay cached Go test results
+        if: inputs.language == 'go' && inputs.go_race_cache
+        run: echo "GOFLAGS=${GOFLAGS:+$GOFLAGS }-count=1" >> "$GITHUB_ENV"
+
+      - name: Configure private Go modules
+        if: inputs.language == 'go' && inputs.go_private_modules
+        env:
+          TOKEN: ${{ steps.gh-token.outputs.token }}
+        run: |
+          {
+            echo "GOPRIVATE=github.com/NeuralTrust/*"
+            echo "GONOPROXY=github.com/NeuralTrust/*"
+            echo "GONOSUMDB=github.com/NeuralTrust/*"
+            echo "GIT_TERMINAL_PROMPT=0"
+          } >> "$GITHUB_ENV"
+          git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
+          git config --global credential.helper store
+          echo "https://${TOKEN}@github.com" > ~/.git-credentials
+          chmod 600 ~/.git-credentials
+          echo "machine github.com login ${TOKEN} password x-oauth-basic" > ~/.netrc
+          chmod 600 ~/.netrc
+
+      - name: Install Go dependencies
+        if: inputs.language == 'go'
+        working-directory: ${{ inputs.working_directory }}
+        run: go mod download
+
+      # ---- Kreuzberg FFI + Tesseract ----
+      - name: Setup Kreuzberg FFI and Tesseract
+        if: inputs.language == 'go' && inputs.kreuzberg_enabled
+        uses: NeuralTrust/workflows-oss/.github/actions/setup-kreuzberg@main
+        with:
+          version: ${{ inputs.kreuzberg_version }}
+
+      # ---- Python ----
+      - name: Set up Python
+        if: inputs.language == 'python'
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.language_version }}
+          python-version-file: ${{ inputs.language_version_file }}
+
+      - name: Install uv
+        if: inputs.language == 'python'
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install Python dependencies
+        if: inputs.language == 'python'
+        working-directory: ${{ inputs.working_directory }}
+        run: uv sync ${{ inputs.uv_sync_args }}
+
+      # ---- Node ----
+      - name: Set up Node project
+        if: inputs.language == 'node'
+        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@main
+        with:
+          node-version: ${{ inputs.language_version }}
+          node-version-file: ${{ inputs.language_version_file }}
+          package-manager: ${{ inputs.node_package_manager }}
+          pnpm-version: ${{ inputs.pnpm_version }}
+          working-directory: ${{ inputs.working_directory }}
+          node-modules-cache: ${{ inputs.node_modules_cache }}
+          extra-key-files: ${{ inputs.node_modules_cache_extra_key_files }}
+
+      # ---- Rust ----
+      - name: Set up Rust
+        if: inputs.language == 'rust'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ inputs.language_version }}
+
+      - name: Cache Rust dependencies
+        if: inputs.language == 'rust'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-test-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-test-
+
+      # ================================================================
+      # Pre-test setup
+      # ================================================================
+      - name: Export test secrets
+        env:
+          SECRETS_PAYLOAD: ${{ secrets.TEST_SECRETS }}
+        run: |
+          if [ -n "$SECRETS_PAYLOAD" ]; then
+            while IFS= read -r line; do
+              [ -z "$line" ] && continue
+
+              key=${line%%=*}
+              value=${line#*=}
+              if [ "$key" = "$line" ] || ! [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+                echo "Invalid TEST_SECRETS entry; expected KEY=VALUE" >&2
+                exit 1
+              fi
+
+              if [ -n "$value" ]; then
+                echo "::add-mask::$value"
+              fi
+              echo "$line" >> "$GITHUB_ENV"
+            done <<< "$SECRETS_PAYLOAD"
+          fi
+
+      - name: Run setup commands
+        if: inputs.setup_commands != ''
+        working-directory: ${{ inputs.working_directory }}
+        run: ${{ inputs.setup_commands }}
+
+      # ================================================================
+      # Run tests
+      # ================================================================
+
+      # ---- Default test commands per language ----
+      - name: Run Go tests (default)
+        if: inputs.language == 'go' && inputs.test_command == ''
+        working-directory: ${{ inputs.working_directory }}
+        run: go test -v -race -coverprofile=coverage.txt -covermode=atomic ./...
+
+      - name: Run Python tests (default)
+        if: inputs.language == 'python' && inputs.test_command == ''
+        working-directory: ${{ inputs.working_directory }}
+        run: uv run pytest -v --cov --cov-report=xml:coverage.xml
+
+      - name: Run Node tests (default)
+        if: inputs.language == 'node' && inputs.test_command == '' && inputs.test_shards <= 1
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          PACKAGE_MANAGER: ${{ inputs.node_package_manager }}
+        run: |
+          if [ "$PACKAGE_MANAGER" = "pnpm" ]; then
+            pnpm test
+          else
+            npm test
+          fi
+
+      # Default for sharded Node runs: this shard's part of the Vitest suite, with a
+      # blob report for the "Test reports" job. Annotations come from the merge, so
+      # the shards list their reporters and skip Vitest's github-actions default.
+      - name: Run Node tests (default, sharded Vitest)
+        if: inputs.language == 'node' && inputs.test_command == '' && inputs.test_shards > 1
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          PACKAGE_MANAGER: ${{ inputs.node_package_manager }}
+          TEST_REPORT_PATH: ${{ inputs.test_report_path }}
+        run: |
+          if [ "$PACKAGE_MANAGER" = "pnpm" ]; then
+            runner=(pnpm exec vitest)
+          else
+            runner=(npx --no-install vitest)
+          fi
+          "${runner[@]}" run \
+            --shard="${TEST_SHARD_INDEX}/${TEST_SHARD_TOTAL}" \
+            --reporter=default --reporter=blob \
+            --outputFile.blob="${TEST_REPORT_PATH}/blob-${TEST_SHARD_INDEX}-${TEST_SHARD_TOTAL}.json"
+
+      - name: Run Rust tests (default)
+        if: inputs.language == 'rust' && inputs.test_command == ''
+        working-directory: ${{ inputs.working_directory }}
+        run: cargo test --verbose
+
+      # ---- Custom test command ----
+      - name: Run tests (custom)
+        if: inputs.test_command != ''
+        working-directory: ${{ inputs.working_directory }}
+        run: ${{ inputs.test_command }}
+
+      # A PR run can restore caches from its own ref, its base branch and the
+      # default branch. Callers run tests.yml on pull_request, so a save limited to
+      # pushes to the default branch never ran. Saving on pushes, schedules and
+      # manual runs lets a caller warm its dev branch for every PR into it. PR runs
+      # never save: that cache would be visible to the one PR only, at 1-2 GB each
+      # of the repo's 10 GB Actions cache.
+      - name: Save Go race build cache
+        if: >-
+          success() && inputs.language == 'go' && inputs.go_race_cache
+          && contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name)
+          && steps.go-race-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ steps.go-race-key.outputs.gocache }}
+            ${{ steps.go-race-key.outputs.gomodcache }}
+          key: ${{ steps.go-race-cache.outputs.cache-primary-key }}
+
+      # ================================================================
+      # Coverage
+      # ================================================================
+      - name: Coverage summary
+        if: inputs.coverage_enabled && always()
+        working-directory: ${{ inputs.working_directory }}
+        run: |
+          COV_FILE="${{ inputs.coverage_file }}"
+          if [ ! -f "$COV_FILE" ]; then
+            echo "::warning::Coverage file $COV_FILE not found. Skipping."
+            exit 0
+          fi
+
+          {
+            echo "## Coverage Report"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # Go coverage (.txt format from -coverprofile)
+          if [[ "$COV_FILE" == *.txt ]]; then
+            TOTAL=$(go tool cover -func="$COV_FILE" | grep '^total:' | awk '{print $NF}')
+            {
+              echo "**Total coverage: ${TOTAL}**"
+              echo ""
+              echo "<details><summary>Per-function breakdown</summary>"
+              echo ""
+              echo '```'
+              go tool cover -func="$COV_FILE"
+              echo '```'
+              echo "</details>"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          # Python/XML coverage (from pytest-cov --cov-report=xml)
+          if [[ "$COV_FILE" == *.xml ]]; then
+            TOTAL=$(python3 -c "
+          import xml.etree.ElementTree as ET
+          tree = ET.parse('$COV_FILE')
+          rate = float(tree.getroot().attrib.get('line-rate', 0)) * 100
+          print(f'{rate:.1f}%')
+          " 2>/dev/null || echo "N/A")
+            echo "**Total coverage: ${TOTAL}**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload coverage artifact
+        if: inputs.coverage_enabled && always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-${{ inputs.coverage_file }}
+          path: ${{ inputs.working_directory }}/${{ inputs.coverage_file }}
+          retention-days: 7
+
+      # Also after failing tests: the merge job needs every shard's report to
+      # show all failures in one place.
+      - name: Upload shard test report
+        if: ${{ !cancelled() && inputs.test_shards > 1 && inputs.language == 'node' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-report-${{ inputs.language }}-${{ matrix.shard }}
+          path: ${{ inputs.working_directory }}/${{ inputs.test_report_path }}
+          include-hidden-files: true # report folders are often hidden (.vitest-reports)
+          if-no-files-found: warn
+          retention-days: 7
+
+      # ================================================================
+      # Cleanup
+      # ================================================================
+      - name: Stop service containers
+        if: always() && (inputs.postgres_enabled || inputs.clickhouse_enabled || inputs.redis_enabled || inputs.kafka_enabled)
+        run: |
+          docker rm -f postgres clickhouse redis kafka 2>/dev/null || true
+
+      - name: Summary
+        if: always()
+        env:
+          SUMMARY_GOEXPERIMENT: ${{ inputs.go_experiment != '' && inputs.go_experiment || '—' }}
+          SUMMARY_LANGUAGE: ${{ inputs.language }}
+          SUMMARY_LANGUAGE_VERSION: ${{ inputs.language_version != '' && inputs.language_version || format('from {0}', inputs.language_version_file) }}
+          SUMMARY_NODE_PACKAGE_MANAGER: ${{ inputs.language == 'node' && format(' ({0})', inputs.node_package_manager) || '' }}
+        run: |
+          {
+            echo "## Test (${{ inputs.language }})"
+            echo ""
+            echo "- **Language:** ${SUMMARY_LANGUAGE} ${SUMMARY_LANGUAGE_VERSION}${SUMMARY_NODE_PACKAGE_MANAGER}"
+            echo "- **Custom command:** ${{ inputs.test_command != '' && 'Yes' || 'Default' }}"
+            echo "- **GOEXPERIMENT:** ${SUMMARY_GOEXPERIMENT}"
+            echo "- **Services:**"
+            echo "  - PostgreSQL: ${{ inputs.postgres_enabled && format('{0} (v{1})', '✓', inputs.postgres_version) || '—' }}"
+            echo "  - ClickHouse: ${{ inputs.clickhouse_enabled && format('{0} (v{1})', '✓', inputs.clickhouse_version) || '—' }}"
+            echo "  - Redis: ${{ inputs.redis_enabled && format('{0} (v{1})', '✓', inputs.redis_version) || '—' }}"
+            echo "  - Kafka: ${{ inputs.kafka_enabled && format('{0} (v{1})', '✓', inputs.kafka_version) || '—' }}"
+            echo "- **Coverage:** ${{ inputs.coverage_enabled && '✓' || '—' }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ============================================================================
+  # Test reports (sharded runs only)
+  # ============================================================================
+  # Node only. Collects every shard's report and runs test_merge_command on them,
+  # so a sharded run still has one place that shows all results. Fails when any
+  # shard failed or did not report, so a crashed shard can never look green.
+  test-report:
+    name: Test reports (${{ inputs.language }})
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: ${{ !cancelled() && inputs.test_enabled && inputs.test_shards > 1 && inputs.language == 'node' }}
+    permissions:
+      contents: read
+
+    steps:
+      - name: GitHub token for private repositories
+        id: gh-token
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@main
+        with:
+          app_id: ${{ secrets.DEPLOY_APP_ID }}
+          private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          fallback_token: ${{ secrets.GH_TOKEN }}
+          repositories: '*'
+          permission_contents: read
+          purpose: private module access
+
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Configure private repository access
+        env:
+          TOKEN: ${{ steps.gh-token.outputs.token }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
+          fi
+
+      # Merge commands such as `vitest --merge-reports` need the project's deps.
+      - name: Set up Node project
+        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@main
+        with:
+          node-version: ${{ inputs.language_version }}
+          node-version-file: ${{ inputs.language_version_file }}
+          package-manager: ${{ inputs.node_package_manager }}
+          pnpm-version: ${{ inputs.pnpm_version }}
+          working-directory: ${{ inputs.working_directory }}
+          node-modules-cache: ${{ inputs.node_modules_cache }}
+          extra-key-files: ${{ inputs.node_modules_cache_extra_key_files }}
+
+      - name: Download shard test reports
+        uses: actions/download-artifact@v8
+        with:
+          pattern: test-report-${{ inputs.language }}-*
+          path: ${{ runner.temp }}/test-reports
+
+      # One artifact folder per shard, each non-empty. Their contents are then
+      # merged into test_report_path, where test_merge_command expects them.
+      - name: Check every shard reported
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          DOWNLOAD_DIR: ${{ runner.temp }}/test-reports
+          LANGUAGE: ${{ inputs.language }}
+          TEST_REPORT_PATH: ${{ inputs.test_report_path }}
+          TEST_SHARDS: ${{ inputs.test_shards }}
+        run: |
+          set -euo pipefail
+          missing=0
+          mkdir -p "$TEST_REPORT_PATH"
+          for i in $(seq 1 "$TEST_SHARDS"); do
+            dir="${DOWNLOAD_DIR}/test-report-${LANGUAGE}-${i}"
+            if [ ! -d "$dir" ] || [ -z "$(ls -A "$dir")" ]; then
+              echo "::error::Shard ${i}/${TEST_SHARDS} did not upload a test report."
+              missing=1
+              continue
+            fi
+            cp -R "$dir"/. "$TEST_REPORT_PATH"/
+          done
+          echo "Report files:"
+          find "$TEST_REPORT_PATH" -type f | sort
+          exit "$missing"
+
+      # Default: Vitest prints one summary for all shards, writes the GitHub
+      # annotations once, and exits non-zero when any test failed.
+      - name: Merge test reports
+        if: ${{ !cancelled() }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          PACKAGE_MANAGER: ${{ inputs.node_package_manager }}
+          TEST_MERGE_COMMAND: ${{ inputs.test_merge_command }}
+          TEST_REPORT_PATH: ${{ inputs.test_report_path }}
+        run: |
+          if [ -n "$TEST_MERGE_COMMAND" ]; then
+            eval "$TEST_MERGE_COMMAND"
+          elif [ "$PACKAGE_MANAGER" = "pnpm" ]; then
+            pnpm exec vitest --merge-reports="$TEST_REPORT_PATH"
+          else
+            npx --no-install vitest --merge-reports="$TEST_REPORT_PATH"
+          fi
+
+      - name: Fail if a shard failed
+        if: ${{ !cancelled() && needs.test.result != 'success' }}
+        env:
+          SHARDS_RESULT: ${{ needs.test.result }}
+        run: |
+          echo "::error::At least one test shard did not succeed (result: ${SHARDS_RESULT})."
+          exit 1
+
+      - name: Summary
+        if: always()
+        env:
+          SHARDS_RESULT: ${{ needs.test.result }}
+          SUMMARY_LANGUAGE: ${{ inputs.language }}
+          TEST_SHARDS: ${{ inputs.test_shards }}
+        run: |
+          {
+            echo "## Test reports (${SUMMARY_LANGUAGE})"
+            echo ""
+            echo "- **Shards:** ${TEST_SHARDS}"
+            echo "- **Shard jobs:** ${SHARDS_RESULT}"
+          } >> "$GITHUB_STEP_SUMMARY"
