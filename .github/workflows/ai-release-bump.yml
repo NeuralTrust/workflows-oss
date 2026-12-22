@@ -432,7 +432,7 @@ jobs:
       # do not trigger release.yml.
       - name: GitHub token
         id: token
-        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.1.0
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
@@ -542,7 +542,7 @@ jobs:
 
       - name: Commit and push version files
         id: commit-version
-        uses: NeuralTrust/workflows-oss/.github/actions/git-commit-push@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/git-commit-push@v1.1.0
         with:
           branch: ${{ github.ref_name }}
           message: "chore: bump version to ${{ needs.bump.outputs.new_version }}"

@@ -371,6 +371,26 @@ on:
         type: string
         default: '7.6.0'
 
+      # ======================================================================
+      # Change gate
+      # ======================================================================
+      ignore_paths:
+        description: >-
+          Newline-separated globs. On a pull request whose every changed file
+          matches them, lint, typecheck and test skip (see the code-changed
+          action). .github/actions/** and the calling workflow file always count
+          as code. Empty: always run.
+        required: false
+        type: string
+        default: |
+          k8s/**
+          .github/**
+
+    outputs:
+      code_changed:
+        description: "'false' when the PR only changes ignore_paths, so callers can skip their own heavy jobs; 'true' otherwise."
+        value: ${{ jobs.changes.outputs.code }}
+
     secrets:
       DEPLOY_APP_ID:
         required: false
@@ -391,13 +411,32 @@ on:
 
 jobs:
   # ============================================================================
+  # Change gate: a PR that only touches k8s/ or pipeline files runs no tests
+  # ============================================================================
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      code: ${{ steps.changed.outputs.code }}
+    steps:
+      - name: Code changed
+        id: changed
+        uses: NeuralTrust/workflows-oss/.github/actions/code-changed@v1.1.0
+        with:
+          ignore_paths: ${{ inputs.ignore_paths }}
+
+  # ============================================================================
   # Lint
   # ============================================================================
   lint:
     name: Lint (${{ inputs.language }})
     runs-on: ubuntu-latest
+    needs: changes
     timeout-minutes: 30
-    if: inputs.lint_enabled
+    if: inputs.lint_enabled && needs.changes.outputs.code == 'true'
     env:
       GOEXPERIMENT: ${{ inputs.go_experiment }}
     permissions:
@@ -406,7 +445,7 @@ jobs:
     steps:
       - name: GitHub token for private repositories
         id: gh-token
-        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.1.0
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
@@ -493,7 +532,7 @@ jobs:
       # ---- Kreuzberg FFI + Tesseract (lint needs CGO for compilation) ----
       - name: Setup Kreuzberg FFI and Tesseract
         if: inputs.language == 'go' && inputs.kreuzberg_enabled
-        uses: NeuralTrust/workflows-oss/.github/actions/setup-kreuzberg@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/setup-kreuzberg@v1.1.0
         with:
           version: ${{ inputs.kreuzberg_version }}
 
@@ -602,7 +641,7 @@ jobs:
       # ---- Node ----
       - name: Set up Node project
         if: inputs.language == 'node'
-        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v1.1.0
         with:
           node-version: ${{ inputs.language_version }}
           node-version-file: ${{ inputs.language_version_file }}
@@ -684,14 +723,15 @@ jobs:
   typecheck:
     name: Typecheck (${{ inputs.language }})
     runs-on: ubuntu-latest
+    needs: changes
     timeout-minutes: 30
-    if: inputs.typecheck_enabled
+    if: inputs.typecheck_enabled && needs.changes.outputs.code == 'true'
     permissions:
       contents: read
     steps:
       - name: GitHub token for private repositories
         id: gh-token
-        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.1.0
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
@@ -738,7 +778,7 @@ jobs:
           fi
 
       - name: Set up Node project
-        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v1.1.0
         with:
           node-version: ${{ inputs.language_version }}
           node-version-file: ${{ inputs.language_version_file }}
@@ -772,8 +812,9 @@ jobs:
   test:
     name: ${{ inputs.test_shards > 1 && format('Test ({0}) {1}/{2}', inputs.language, matrix.shard, inputs.test_shards) || format('Test ({0})', inputs.language) }}
     runs-on: ubuntu-latest
+    needs: changes
     timeout-minutes: 60
-    if: inputs.test_enabled
+    if: inputs.test_enabled && needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -789,7 +830,7 @@ jobs:
     steps:
       - name: GitHub token for private repositories
         id: gh-token
-        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.1.0
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
@@ -1073,7 +1114,7 @@ jobs:
       # ---- Kreuzberg FFI + Tesseract ----
       - name: Setup Kreuzberg FFI and Tesseract
         if: inputs.language == 'go' && inputs.kreuzberg_enabled
-        uses: NeuralTrust/workflows-oss/.github/actions/setup-kreuzberg@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/setup-kreuzberg@v1.1.0
         with:
           version: ${{ inputs.kreuzberg_version }}
 
@@ -1097,7 +1138,7 @@ jobs:
       # ---- Node ----
       - name: Set up Node project
         if: inputs.language == 'node'
-        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v1.1.0
         with:
           node-version: ${{ inputs.language_version }}
           node-version-file: ${{ inputs.language_version_file }}
@@ -1333,17 +1374,17 @@ jobs:
   # shard failed or did not report, so a crashed shard can never look green.
   test-report:
     name: Test reports (${{ inputs.language }})
-    needs: test
+    needs: [changes, test]
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: ${{ !cancelled() && inputs.test_enabled && inputs.test_shards > 1 && inputs.language == 'node' }}
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && inputs.test_enabled && inputs.test_shards > 1 && inputs.language == 'node' }}
     permissions:
       contents: read
 
     steps:
       - name: GitHub token for private repositories
         id: gh-token
-        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.1.0
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
@@ -1367,7 +1408,7 @@ jobs:
 
       # Merge commands such as `vitest --merge-reports` need the project's deps.
       - name: Set up Node project
-        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v1.1.0
         with:
           node-version: ${{ inputs.language_version }}
           node-version-file: ${{ inputs.language_version_file }}

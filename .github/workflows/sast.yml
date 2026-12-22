@@ -263,6 +263,22 @@ on:
         type: string
         default: '.'
 
+      # ======================================================================
+      # Change gate
+      # ======================================================================
+      ignore_paths:
+        description: >-
+          Newline-separated globs. On a pull request whose every changed file
+          matches them, the code scanners (gosec, govulncheck, bandit, njsscan,
+          pip-audit) skip; Trivy and Gitleaks always run, since they also cover
+          manifests and workflow files. See the code-changed action. Empty:
+          always run.
+        required: false
+        type: string
+        default: |
+          k8s/**
+          .github/**
+
     secrets:
       DEPLOY_APP_ID:
         required: false
@@ -279,6 +295,25 @@ on:
 # matrix jobs), so siblings would cancel each other. Callers declare their own.
 
 jobs:
+  # ============================================================================
+  # Change gate: a PR that only touches k8s/ or pipeline files skips the code
+  # scanners
+  # ============================================================================
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      code: ${{ steps.changed.outputs.code }}
+    steps:
+      - name: Code changed
+        id: changed
+        uses: NeuralTrust/workflows-oss/.github/actions/code-changed@v1.1.0
+        with:
+          ignore_paths: ${{ inputs.ignore_paths }}
+
   # ============================================================================
   # Trivy: Vulnerability & Misconfiguration Scanner (all languages)
   # ============================================================================
@@ -307,7 +342,7 @@ jobs:
           fi
 
       - name: Install Trivy
-        uses: NeuralTrust/workflows-oss/.github/actions/install-trivy@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/install-trivy@v1.1.0
 
       # JSON report first with exit-code 0, so the findings table can be rendered
       # even when the blocking table scan below fails the job.
@@ -327,7 +362,7 @@ jobs:
 
       - name: Report HIGH/CRITICAL findings
         if: always()
-        uses: NeuralTrust/workflows-oss/.github/actions/trivy-report@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/trivy-report@v1.1.0
         with:
           report_path: trivy-sast.json
           title: Trivy code scan — HIGH/CRITICAL
@@ -398,7 +433,8 @@ jobs:
     name: Python Dep Audit (pip-audit)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: inputs.pip_audit_enabled
+    needs: changes
+    if: inputs.pip_audit_enabled && needs.changes.outputs.code == 'true'
     continue-on-error: true
 
     permissions:
@@ -522,7 +558,8 @@ jobs:
   gosec:
     name: Go SAST (Gosec)
     runs-on: ubuntu-latest
-    if: inputs.gosec_enabled
+    needs: changes
+    if: inputs.gosec_enabled && needs.changes.outputs.code == 'true'
     continue-on-error: true
     timeout-minutes: 20
 
@@ -533,7 +570,7 @@ jobs:
       - name: GitHub token for private repositories
         id: gh-token
         if: inputs.go_private_modules
-        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.1.0
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
@@ -606,7 +643,8 @@ jobs:
   govulncheck:
     name: Go Vulnerability Scan (govulncheck)
     runs-on: ubuntu-latest
-    if: inputs.govulncheck_enabled
+    needs: changes
+    if: inputs.govulncheck_enabled && needs.changes.outputs.code == 'true'
     timeout-minutes: 20
 
     permissions:
@@ -616,7 +654,7 @@ jobs:
       - name: GitHub token for private repositories
         id: gh-token
         if: inputs.go_private_modules
-        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.1.0
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
@@ -704,7 +742,8 @@ jobs:
   bandit:
     name: Python SAST (Bandit)
     runs-on: ubuntu-latest
-    if: inputs.bandit_enabled
+    needs: changes
+    if: inputs.bandit_enabled && needs.changes.outputs.code == 'true'
     continue-on-error: true
     timeout-minutes: 20
 
@@ -766,7 +805,8 @@ jobs:
   njsscan:
     name: Node SAST (njsscan)
     runs-on: ubuntu-latest
-    if: inputs.njsscan_enabled
+    needs: changes
+    if: inputs.njsscan_enabled && needs.changes.outputs.code == 'true'
     continue-on-error: true
     timeout-minutes: 20
 

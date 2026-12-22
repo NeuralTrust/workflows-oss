@@ -12,7 +12,7 @@
 #
 # Usage:
 #   - name: Set up Node project
-#     uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v1.0.0
+#     uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v1.1.0
 #     with:
 #       node-version-file: .nvmrc
 #       package-manager: npm
@@ -107,7 +107,7 @@ runs:
     - name: Install Node dependencies (cached node_modules)
       id: deps
       if: inputs.node-modules-cache == 'true'
-      uses: NeuralTrust/workflows-oss/.github/actions/setup-node-deps@v1.0.0
+      uses: NeuralTrust/workflows-oss/.github/actions/setup-node-deps@v1.1.0
       with:
         working-directory: ${{ inputs.working-directory }}
         package-manager: ${{ inputs.package-manager }}
