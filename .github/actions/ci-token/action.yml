@@ -2,7 +2,7 @@ name: CI GitHub token
 description: >-
   Mint a short-lived GitHub App installation token for this job, scoped to the
   repositories and permissions it needs. Falls back to a legacy token (the
-  GH_TOKEN PAT) with a warning while callers migrate (AUT-1547).
+  GH_TOKEN PAT) with a warning while callers migrate.
 
 # Why an App token and not github.token: a push, tag or release made with
 # github.token does not trigger other workflows (release: published, push), and
@@ -24,7 +24,7 @@ inputs:
   fallback_token:
     description: >-
       Token used when the App is not configured or cannot mint (secrets.GH_TOKEN).
-      Removed once every caller passes the App (AUT-1547).
+      Removed once every caller passes the App.
     required: false
     default: ''
   repositories:
@@ -112,7 +112,7 @@ runs:
           why="DEPLOY_APP_ID / DEPLOY_APP_PRIVATE_KEY are not passed"
         fi
         if [ -n "$FALLBACK" ]; then
-          echo "::warning title=GitHub token fallback::${PURPOSE}: ${why}; using GH_TOKEN. Pass DEPLOY_APP_ID and DEPLOY_APP_PRIVATE_KEY instead (AUT-1547)."
+          echo "::warning title=GitHub token fallback::${PURPOSE}: ${why}; using GH_TOKEN. Pass DEPLOY_APP_ID and DEPLOY_APP_PRIVATE_KEY instead."
           echo "source=fallback" >> "$GITHUB_OUTPUT"
           {
             echo "fallback<<__CI_TOKEN_EOF__"
