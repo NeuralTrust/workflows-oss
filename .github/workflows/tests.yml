@@ -380,7 +380,7 @@ on:
         description: 'Private key for DEPLOY_APP_ID.'
       GH_TOKEN:
         required: false
-        description: 'Deprecated: PAT used for private repositories only when DEPLOY_APP_* is not passed (AUT-1547).'
+        description: 'Deprecated: PAT used for private repositories only when DEPLOY_APP_* is not passed.'
       TEST_SECRETS:
         required: false
         description: 'Additional secrets as KEY=VALUE pairs (one per line), exported as env vars'

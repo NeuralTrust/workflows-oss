@@ -272,7 +272,7 @@ on:
         description: 'Private key for DEPLOY_APP_ID.'
       GH_TOKEN:
         required: false
-        description: 'Deprecated: PAT used for private Go modules only when DEPLOY_APP_* is not passed (AUT-1547).'
+        description: 'Deprecated: PAT used for private Go modules only when DEPLOY_APP_* is not passed.'
 
 # No workflow-level `concurrency:` here — a reusable workflow cannot key a group
 # per calling job (github.run_id/workflow/ref are identical across sibling and
