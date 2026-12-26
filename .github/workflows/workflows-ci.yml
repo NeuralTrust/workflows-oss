@@ -12,6 +12,7 @@
 #                 composite actions must be referenced by full repo ref, never
 #                 by local ./ path, and every reusable workflow must declare a
 #                 workflow-level concurrency block. See scripts/workflow-hygiene.py.
+#   - unit-tests: the Python that composite actions run (BLOCKING). See tests/.
 #   - zizmor:     GitHub Actions security static analysis (BLOCKING, ratcheted).
 #                 The repo carries ~150 pre-existing template-injection findings
 #                 on `inputs.*`; those counts are pinned per file in
@@ -35,6 +36,7 @@ on:
       - ".github/zizmor-baseline.json"
       - "scripts/workflow-hygiene.py"
       - "scripts/zizmor-ratchet.py"
+      - "tests/**"
   pull_request:
     paths:
       - ".github/workflows/**"
@@ -43,6 +45,7 @@ on:
       - ".github/zizmor-baseline.json"
       - "scripts/workflow-hygiene.py"
       - "scripts/zizmor-ratchet.py"
+      - "tests/**"
   workflow_dispatch:
 
 # Least privilege by default; jobs opt into more where required.
@@ -92,6 +95,21 @@ jobs:
       # reproduced locally with `python3 scripts/workflow-hygiene.py`.
       - name: Run reusable-workflow hygiene checks
         run: python3 scripts/workflow-hygiene.py
+
+  unit-tests:
+    name: unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
 
   zizmor:
     name: zizmor (Actions security)
