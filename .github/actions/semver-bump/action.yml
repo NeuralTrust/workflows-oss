@@ -1,0 +1,48 @@
+name: Semver Bump
+description: >
+  Decide the semver bump of a release. The Conventional Commits since the last
+  tag set a floor, and the model may only raise it: a `feat!:` is always major
+  and a `feat:` is at least minor, whatever the model answers and even when the
+  call fails. Requires a checkout with full history and tags.
+
+inputs:
+  previous_tag:
+    description: Tag of the last release. Empty when there is none.
+    required: false
+    default: ''
+  model_bump:
+    description: Bump the model chose (major, minor, patch). Empty when the call failed.
+    required: false
+    default: ''
+  model_reason:
+    description: One-sentence reason the model gave.
+    required: false
+    default: ''
+  default_bump:
+    description: Lowest bump to use when the model gave none. It can raise the floor, never lower it.
+    required: false
+    default: patch
+
+outputs:
+  bump_type:
+    description: major, minor or patch.
+    value: ${{ steps.decide.outputs.bump_type }}
+  decided_by:
+    description: commits (the floor), model or default_bump.
+    value: ${{ steps.decide.outputs.decided_by }}
+  reason:
+    description: Why, in one sentence.
+    value: ${{ steps.decide.outputs.reason }}
+
+runs:
+  using: composite
+  steps:
+    - name: Decide bump
+      id: decide
+      shell: bash
+      env:
+        PREVIOUS_TAG: ${{ inputs.previous_tag }}
+        MODEL_BUMP: ${{ inputs.model_bump }}
+        MODEL_REASON: ${{ inputs.model_reason }}
+        DEFAULT_BUMP: ${{ inputs.default_bump }}
+      run: python3 "$GITHUB_ACTION_PATH/semver_bump.py"

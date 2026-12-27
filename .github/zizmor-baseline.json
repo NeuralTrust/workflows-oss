@@ -3,7 +3,7 @@
     "template-injection": 1
   },
   ".github/workflows/ai-release-bump.yml": {
-    "template-injection": 15
+    "template-injection": 12
   },
   ".github/workflows/sast.yml": {
     "template-injection": 16
