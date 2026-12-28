@@ -5,8 +5,8 @@
 #
 #   scripts/pin-release.sh v1.2.0
 #
-# Run it in the release PR, merge, then tag the merge commit with the same
-# version. workflow-hygiene.py fails a PR whose references are not all one vX.Y.Z.
+# The release workflow runs it on the commit it tags. workflow-hygiene.py fails a
+# PR whose references are not all one vX.Y.Z.
 set -euo pipefail
 
 version="${1:?usage: scripts/pin-release.sh vX.Y.Z}"
