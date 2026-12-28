@@ -1,0 +1,91 @@
+# ==============================================================================
+# Release — tag and publish a version on every merge that callers would notice
+# ==============================================================================
+# A push to main that changes a reusable workflow or a composite action gets the
+# next vX.Y.Z tag and a GitHub release. The version follows the Conventional
+# Commits since the last tag (scripts/next_release.py).
+#
+# The tag points at a release commit: main plus one commit that pins every
+# internal action reference to the new version (scripts/pin-release.sh). That
+# commit is reachable from the tag only, so nothing is pushed to main.
+#
+# The commit edits workflow files, which GITHUB_TOKEN may not do. A GitHub App
+# installed on this repository only does it; its key lives in the `release`
+# environment, which accepts runs from main only. If a run fails, the next one
+# releases everything since the last tag; to retry right away, run this workflow
+# by hand.
+# ==============================================================================
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/**"
+      - ".github/actions/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Release
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide the version
+        id: next
+        run: python3 scripts/next_release.py
+
+      - name: Commit the pinned action references
+        if: steps.next.outputs.version != ''
+        env:
+          VERSION: ${{ steps.next.outputs.version }}
+        run: |
+          set -euo pipefail
+          scripts/pin-release.sh "$VERSION"
+          python3 scripts/workflow-hygiene.py
+          git config user.name "neuraltrust-release"
+          git config user.email "support@neuraltrust.ai"
+          git commit --quiet --all --message "chore: release $VERSION"
+          git tag "$VERSION"
+
+      - name: GitHub App token
+        id: token
+        if: steps.next.outputs.version != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
+      - name: Publish the release
+        if: steps.next.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          VERSION: ${{ steps.next.outputs.version }}
+          PREVIOUS: ${{ steps.next.outputs.previous }}
+        run: |
+          set -euo pipefail
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            push --quiet origin "refs/tags/$VERSION"
+          gh release create "$VERSION" --verify-tag --title "$VERSION" \
+            --generate-notes --notes-start-tag "$PREVIOUS"
+          echo "Released \`$VERSION\` (from \`$PREVIOUS\`)." >> "$GITHUB_STEP_SUMMARY"

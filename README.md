@@ -52,11 +52,15 @@ finding count per file may go down, never up (`.github/zizmor-baseline.json`).
 
 ## Releasing
 
-Releases are `vX.Y.Z` tags on `main`, and a tag is never moved.
+Merging to `main` releases: when a reusable workflow or a composite action
+changed, [`release.yml`](.github/workflows/release.yml) tags the next `vX.Y.Z`
+and publishes the release. There is nothing to run by hand.
 
-1. In a pull request, run `scripts/pin-release.sh vX.Y.Z`. It points every
-   internal action reference at the new version.
-2. Merge it, then tag the merge commit `vX.Y.Z` and publish a release.
+- The commits decide the version: `type!:` is a major release, `feat:` a minor
+  one, anything else a patch.
+- The tag points at `main` plus one commit that pins every internal action
+  reference to the new version, so those references are older on `main`.
+- A tag is never moved.
 
 ## License
 
