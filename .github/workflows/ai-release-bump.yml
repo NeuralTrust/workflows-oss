@@ -361,7 +361,7 @@ jobs:
       - name: Decide the bump
         id: decide
         if: steps.bump-guard.outputs.skip != 'true' && steps.commits.outputs.has_commits == 'true'
-        uses: NeuralTrust/workflows-oss/.github/actions/semver-bump@v1.3.0
+        uses: NeuralTrust/workflows-oss/.github/actions/semver-bump@v1.3.2
         with:
           previous_tag: ${{ steps.latest-tag.outputs.tag }}
           model_bump: ${{ steps.ai.outputs.model_bump }}
@@ -446,7 +446,7 @@ jobs:
       # do not trigger release.yml.
       - name: GitHub token
         id: token
-        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.3.0
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.3.2
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
@@ -556,7 +556,7 @@ jobs:
 
       - name: Commit and push version files
         id: commit-version
-        uses: NeuralTrust/workflows-oss/.github/actions/git-commit-push@v1.3.0
+        uses: NeuralTrust/workflows-oss/.github/actions/git-commit-push@v1.3.2
         with:
           branch: ${{ github.ref_name }}
           message: "chore: bump version to ${{ needs.bump.outputs.new_version }}"
