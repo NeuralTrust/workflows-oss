@@ -579,7 +579,7 @@ jobs:
 
       - name: Run Go lint (default)
         if: inputs.language == 'go' && inputs.lint_command == ''
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v9.3.0
         with:
           install-mode: none
           working-directory: ${{ inputs.working_directory }}
@@ -587,7 +587,7 @@ jobs:
 
       - name: Run Go lint (extra build tags)
         if: inputs.language == 'go' && inputs.lint_command == '' && inputs.golangci_extra_build_tags != ''
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v9.3.0
         with:
           install-mode: none
           working-directory: ${{ inputs.working_directory }}
@@ -621,7 +621,7 @@ jobs:
 
       - name: Install uv
         if: inputs.language == 'python'
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v7.6.0
 
       - name: Install Python dependencies
         if: inputs.language == 'python'
@@ -1128,7 +1128,7 @@ jobs:
 
       - name: Install uv
         if: inputs.language == 'python'
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v7.6.0
 
       - name: Install Python dependencies
         if: inputs.language == 'python'

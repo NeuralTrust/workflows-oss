@@ -412,7 +412,7 @@ jobs:
 
       - name: Install uv
         if: steps.secrets.outcome == 'success'
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v7.6.0
 
       - name: Confidentiality review
         if: steps.secrets.outcome == 'success'
