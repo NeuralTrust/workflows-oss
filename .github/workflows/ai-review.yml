@@ -36,8 +36,9 @@
 #   - Fork PRs, pull_request_target, invalid inputs: red. A maintainer pushes a
 #     fork's branch to the repository to get it reviewed.
 #
-# Override: the label `ai-review/override` makes both gates pass, but only
-# when the last time it was applied it was applied by edukmx.
+# Override: the label `ai-review/override` makes both gates pass, but only when
+# an admin of the calling repository was the last to apply it. The role is read
+# when the job runs. Anyone else, or a failed lookup: the label is ignored.
 #
 # Usage (separate workflow file, so labels and body edits re-run the gate
 # without re-running the test suite):
@@ -260,8 +261,10 @@ jobs:
           print(f"run={run} unexpected={unexpected} quality={quality}: {reason}")
           PYEOF
 
-      # The actor of the event that triggered the run is whoever pushed; the
-      # override counts only if edukmx applied the label last.
+      # The actor of the event that triggered the run is whoever pushed, so the
+      # override looks up who applied the label last. It checks their role and not
+      # an Actions variable: anyone with write access can set a repository
+      # variable, and it would win over an organization one of the same name.
       - name: Check override label
         id: override
         if: github.event_name == 'pull_request'
@@ -274,12 +277,21 @@ jobs:
           last=$(gh api --paginate "repos/${REPOSITORY}/issues/${PR_NUMBER}/events" \
             --jq '.[] | select((.event == "labeled" or .event == "unlabeled") and .label.name == "ai-review/override") | "\(.event) \(.actor.login)"' \
             | tail -n 1)
-          if [ "$last" = "labeled edukmx" ]; then
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          else
-            [ -n "$last" ] && echo "::notice::ai-review/override present but not applied by edukmx; ignored"
-            echo "active=false" >> "$GITHUB_OUTPUT"
-          fi
+          active=false
+          case "$last" in
+            "labeled "*)
+              actor="${last#labeled }"
+              # A failed lookup leaves the override off.
+              role=$(gh api "repos/${REPOSITORY}/collaborators/${actor}/permission" --jq .permission) || role=unknown
+              if [ "$role" = "admin" ]; then
+                active=true
+                echo "::notice::ai-review/override applied by ${actor}, a repository admin"
+              else
+                echo "::warning::ai-review/override ignored: ${actor} is not a repository admin (role: ${role})"
+              fi
+              ;;
+          esac
+          echo "active=$active" >> "$GITHUB_OUTPUT"
 
   confidentiality:
     name: confidentiality
@@ -300,6 +312,7 @@ jobs:
           RUN: ${{ needs.decide.outputs.run }}
           UNEXPECTED: ${{ needs.decide.outputs.unexpected }}
           REASON: ${{ needs.decide.outputs.reason }}
+          OVERRIDE: ${{ needs.decide.outputs.override }}
         run: |
           if [ "$DECIDE_RESULT" != "success" ]; then
             echo "::error::decide job ended with '$DECIDE_RESULT'; no review ran. Failing closed."
@@ -314,35 +327,16 @@ jobs:
             echo "proceed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo "proceed=true" >> "$GITHUB_OUTPUT"
-
-      - name: Check override label
-        id: override
-        if: steps.gate.outputs.proceed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          # The actor of the event that triggered the run is whoever pushed; the
-          # override counts only if edukmx applied the label last.
-          last=$(gh api --paginate "repos/${REPOSITORY}/issues/${PR_NUMBER}/events" \
-            --jq '.[] | select((.event == "labeled" or .event == "unlabeled") and .label.name == "ai-review/override") | "\(.event) \(.actor.login)"' \
-            | tail -n 1)
-          if [ "$last" = "labeled edukmx" ]; then
-            echo "::warning::ai-review/override applied by edukmx: confidentiality review bypassed"
-            echo "active=true" >> "$GITHUB_OUTPUT"
-          else
-            if [ -n "$last" ]; then
-              echo "::notice::ai-review/override present but not applied by edukmx; ignored"
-            fi
-            echo "active=false" >> "$GITHUB_OUTPUT"
+          if [ "$OVERRIDE" = "true" ]; then
+            echo "::warning::ai-review/override applied by a repository admin: confidentiality review bypassed"
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          echo "proceed=true" >> "$GITHUB_OUTPUT"
 
       - name: Check secrets
         id: secrets
-        if: steps.gate.outputs.proceed == 'true' && steps.override.outputs.active != 'true'
+        if: steps.gate.outputs.proceed == 'true'
         env:
           HAS_API_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
           HAS_APP: ${{ secrets.AGENTS_HUB_APP_ID != '' && secrets.AGENTS_HUB_APP_PRIVATE_KEY != '' }}
@@ -469,7 +463,7 @@ jobs:
                 echo "::warning::Confidentiality findings (mode: warn, not blocking)."
                 exit 0
               fi
-              echo "::error::Confidentiality findings block this PR. Fix them, or ask edukmx for the ai-review/override label with the reason in the PR."
+              echo "::error::Confidentiality findings block this PR. Fix them, or ask a repository admin for the ai-review/override label with the reason in the PR."
               exit 1
               ;;
             *)
@@ -766,7 +760,7 @@ jobs:
             exit 0
           fi
           if [ "$OVERRIDE" = "true" ]; then
-            echo "::warning::ai-review/override applied by edukmx: quality gate bypassed"
+            echo "::warning::ai-review/override applied by a repository admin: quality gate bypassed"
             dismiss_change_requests "Blockers bypassed by the ai-review/override label."
             exit 0
           fi
@@ -785,7 +779,7 @@ jobs:
               print(0)
           ')
           if [ "$count" -gt 0 ]; then
-            fail "$count open blocker(s) from the AI quality review. See the ai-review / quality summary comment; fix them or ask edukmx for the ai-review/override label."
+            fail "$count open blocker(s) from the AI quality review. See the ai-review / quality summary comment; fix them or ask a repository admin for the ai-review/override label."
           fi
           dismiss_change_requests "No open blockers left in the AI quality review."
           echo "No open blockers."
