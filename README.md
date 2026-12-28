@@ -13,7 +13,7 @@ for a pull request from a fork.
 | [`sast.yml`](.github/workflows/sast.yml) | Static analysis and dependency checks: gitleaks, gosec, govulncheck, Bandit, pip-audit, njsscan and Trivy |
 | [`pr-metadata.yml`](.github/workflows/pr-metadata.yml) | Checks a pull request's title and description conventions |
 | [`ai-review.yml`](.github/workflows/ai-review.yml) | A confidentiality gate and an optional quality review of pull requests |
-| [`ai-release-bump.yml`](.github/workflows/ai-release-bump.yml) | Picks the next semantic version from the commits since the last release, then tags it and publishes the GitHub release |
+| [`ai-release-bump.yml`](.github/workflows/ai-release-bump.yml) | Picks the next semantic version from the commits since the last release, then tags it and publishes the GitHub release. `type!:` is at least a major release and `feat:` at least a minor one; a model may raise that, never lower it |
 
 Each file starts with a usage comment that lists its inputs and secrets.
 
@@ -47,7 +47,7 @@ A change here then reaches a repository only through a reviewed bump.
 - Grant each job only the permissions it needs.
 
 Every pull request runs actionlint, the hygiene check
-(`scripts/workflow-hygiene.py`) and zizmor. zizmor runs as a ratchet: the
+(`scripts/workflow-hygiene.py`), the unit tests (`tests/`) and zizmor. zizmor runs as a ratchet: the
 finding count per file may go down, never up (`.github/zizmor-baseline.json`).
 
 ## Releasing

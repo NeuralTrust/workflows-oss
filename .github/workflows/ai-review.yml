@@ -3,15 +3,16 @@
 # ==============================================================================
 # Two checks on pull requests that bring new code:
 #
-#   - confidentiality: one Claude call (Haiku 5.5 by default) over the full PR
-#                      diff, commit messages, branch name, title and body,
-#                      with no tools.
+#   - confidentiality: Claude (Haiku 5.5 by default) over the full PR diff,
+#                      commit messages, branch name, title and body, with no
+#                      tools; then a stronger model takes a second look at each
+#                      finding and drops the ones it rejects.
 #                      Returns {verdict, findings[]}. Meant to be a REQUIRED
 #                      check. Fails closed: any error, missing secret, fork PR
 #                      or unexpected event is red. `mode: warn` only turns
 #                      findings into warnings; errors stay red.
-#   - quality:         Claude Sonnet 5.5 through claude-code-action with
-#                      read-only tools (Read, Grep, Glob) reviews what changed
+#   - quality:         Claude (Haiku 5.5 by default) through claude-code-action
+#                      with read-only tools (Read, Grep, Glob) reviews what changed
 #                      since its last review (job quality-review), and
 #                      quality-publish posts inline comments and one sticky
 #                      summary. Blocker findings stay open in that summary until
@@ -19,6 +20,8 @@
 #                      the gate: it always runs, and in `mode: enforce` it is
 #                      red while blockers are open or the review did not
 #                      complete, and the review requests changes.
+#                      `quality_mode` sets this apart from `mode`, so a repo can
+#                      enforce confidentiality and keep quality advisory.
 #
 # The rules, prompts and scripts live in the private NeuralTrust/agents-hub
 # repository (plugin `review`), fetched at a pinned tag `review-vX.Y.Z`. This
@@ -86,8 +89,12 @@ on:
         description: "enforce: findings fail the check. warn: findings are warnings (pilot)"
         type: string
         default: enforce
+      quality_mode:
+        description: "enforce or warn for the quality review only. Empty: same as mode"
+        type: string
+        default: ""
       quality_enabled:
-        description: "Run the advisory quality review"
+        description: "Run the quality review"
         type: boolean
         default: true
       repo_skill:
@@ -98,10 +105,14 @@ on:
         description: "Model for the confidentiality pass"
         type: string
         default: claude-haiku-5-5
+      confidentiality_verify_model:
+        description: "Model that takes the second look at confidentiality findings. Empty: the plugin's default"
+        type: string
+        default: ""
       quality_model:
         description: "Model for the quality pass"
         type: string
-        default: claude-sonnet-5-5
+        default: claude-haiku-5-5
     secrets:
       ANTHROPIC_API_KEY:
         description: "Anthropic API key (org workspace for CI review)"
@@ -158,6 +169,7 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           PR_DRAFT: ${{ github.event.pull_request.draft }}
           MODE: ${{ inputs.mode }}
+          QUALITY_MODE: ${{ inputs.quality_mode }}
           PLUGIN_REF: ${{ inputs.plugin_ref }}
           PLUGIN_SHA: ${{ inputs.plugin_sha }}
           QUALITY_ENABLED: ${{ inputs.quality_enabled }}
@@ -209,6 +221,8 @@ jobs:
               """Return (run, unexpected, reason)."""
               if env("MODE") not in ("warn", "enforce"):
                   return False, True, f"invalid mode {env('MODE')!r}; use warn or enforce"
+              if env("QUALITY_MODE") not in ("", "warn", "enforce"):
+                  return False, True, f"invalid quality_mode {env('QUALITY_MODE')!r}; use warn or enforce"
               if not re.fullmatch(r"review-v\d+\.\d+\.\d+", env("PLUGIN_REF", "")):
                   return False, True, "plugin_ref must be a review-vX.Y.Z tag"
               if env("PLUGIN_SHA") and not re.fullmatch(r"[0-9a-f]{40}", env("PLUGIN_SHA")):
@@ -285,7 +299,7 @@ jobs:
     # always(): a failed or cancelled `decide` must turn this check red, not skip it.
     if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     permissions:
       contents: read
       pull-requests: read
@@ -341,7 +355,7 @@ jobs:
       - name: Create agents-hub token
         id: app-token
         if: steps.secrets.outputs.use_app == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.AGENTS_HUB_APP_ID }}
           private-key: ${{ secrets.AGENTS_HUB_APP_PRIVATE_KEY }}
@@ -406,14 +420,16 @@ jobs:
 
       - name: Install uv
         if: steps.secrets.outcome == 'success'
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v7.6.0
 
       - name: Confidentiality review
         if: steps.secrets.outcome == 'success'
-        timeout-minutes: 2
+        timeout-minutes: 6
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           AI_REVIEW_MODEL: ${{ inputs.confidentiality_model }}
+          AI_REVIEW_VERIFY_MODEL: ${{ inputs.confidentiality_verify_model }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MODE: ${{ inputs.mode }}
           REPO_PRIVATE: ${{ github.event.repository.private }}
         run: |
@@ -429,11 +445,14 @@ jobs:
           # reviewed reject the flag, so pass it only when the script takes it.
           branch=()
           grep -q -- '"--branch"' "$script" && branch=(--branch "$out/branch.txt")
+          # The base commit tells the second look what is already published.
+          base=()
+          grep -q -- '"--base"' "$script" && base=(--repo pr --base "$BASE_SHA")
           uv run --quiet --no-project --python 3.12 --with anthropic==2.10.0 \
             "$script" \
             --diff "$out/diff.patch" --commits "$out/commits.txt" \
             --title "$out/title.txt" --body "$out/body.txt" \
-            "${branch[@]}" --level "$level" "${private[@]}"
+            "${branch[@]}" "${base[@]}" --level "$level" "${private[@]}"
           code=$?
           # 0 = clean, 10 = findings; anything else (including a crash or a
           # failed install) means no review ran.
@@ -448,7 +467,7 @@ jobs:
               exit 1
               ;;
             *)
-              echo "::error::Confidentiality review did not complete (exit $code). Failing closed."
+              echo "::error::Confidentiality review did not complete (exit $code), so nothing was reviewed. This is not a finding: re-run the job once the cause above is fixed. Failing closed."
               exit 1
               ;;
           esac
@@ -486,7 +505,7 @@ jobs:
       - name: Create agents-hub token
         id: app-token
         if: steps.secrets.outputs.use_app == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.AGENTS_HUB_APP_ID }}
           private-key: ${{ secrets.AGENTS_HUB_APP_PRIVATE_KEY }}
@@ -585,7 +604,7 @@ jobs:
         id: claude
         if: steps.range.outputs.skip == 'false'
         # v1.0.290
-        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ github.token }}
@@ -641,7 +660,7 @@ jobs:
       - name: Create agents-hub token
         id: app-token
         if: steps.secrets.outputs.use_app == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.AGENTS_HUB_APP_ID }}
           private-key: ${{ secrets.AGENTS_HUB_APP_PRIVATE_KEY }}
@@ -678,7 +697,7 @@ jobs:
           REVIEW_RANGE: ${{ needs.quality-review.outputs.range }}
           PREVIOUS_SHA: ${{ needs.quality-review.outputs.previous }}
           STRUCTURED_OUTPUT: ${{ needs.quality-review.outputs.structured }}
-          MODE: ${{ inputs.mode }}
+          MODE: ${{ inputs.quality_mode || inputs.mode }}
           OVERRIDE: ${{ needs.decide.outputs.override }}
         run: python3 "$RUNNER_TEMP/agents-hub/plugins/review/scripts/publish_quality.py" publish
 
@@ -701,7 +720,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          MODE: ${{ inputs.mode }}
+          MODE: ${{ inputs.quality_mode || inputs.mode }}
           DECIDE_RESULT: ${{ needs.decide.result }}
           RUN: ${{ needs.decide.outputs.run }}
           UNEXPECTED: ${{ needs.decide.outputs.unexpected }}

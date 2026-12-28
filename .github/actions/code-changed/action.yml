@@ -1,0 +1,97 @@
+name: Code changed
+description: >-
+  Says whether a pull request changes anything that tests or image builds
+  depend on. A PR whose every changed file matches ignore_paths (by default
+  k8s/** and .github/**) gives code=false, so lint, test and image jobs can
+  skip it. Always counted as code: always_paths (by default .github/actions/**)
+  and the workflow file that is running, so a CI change still tests itself.
+  Fails safe: any other event, an API error, no file list or 300+ files give
+  code=true.
+
+inputs:
+  ignore_paths:
+    description: >-
+      Newline-separated globs of files that alone never need tests. `*` and `**`
+      both match across `/`. Empty: always code=true.
+    required: false
+    default: |
+      k8s/**
+      .github/**
+  always_paths:
+    description: Newline-separated globs that count as code even inside ignore_paths.
+    required: false
+    default: |
+      .github/actions/**
+  token:
+    description: Token with contents:read on the repository.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  code:
+    description: "'true' when the PR changes code (or the answer is unknown), 'false' otherwise."
+    value: ${{ steps.check.outputs.code }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check changed files
+      id: check
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        IGNORE_PATHS: ${{ inputs.ignore_paths }}
+        ALWAYS_PATHS: ${{ inputs.always_paths }}
+        EVENT_NAME: ${{ github.event_name }}
+        REPO: ${{ github.repository }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        set -uo pipefail
+        result() {
+          echo "code=$1" >> "$GITHUB_OUTPUT"
+          echo "code=$1: $2"
+          echo "Code changed: \`$1\` ($2)" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        }
+
+        case "$EVENT_NAME" in
+          pull_request|pull_request_target) ;;
+          *) result true "event $EVENT_NAME is not a pull request" ;;
+        esac
+        [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ] || result true "no base or head commit"
+        [ -n "${IGNORE_PATHS//[[:space:]]/}" ] || result true "ignore_paths is empty"
+
+        # Compare from the merge base, as the PR's Files tab does. The API
+        # lists at most 300 files; at that size, assume code changed.
+        if ! files="$(gh api "repos/${REPO}/compare/${BASE_SHA}...${HEAD_SHA}" \
+            --jq '.files[] | .filename, (.previous_filename // empty)' 2>&1)"; then
+          result true "could not list the changed files: ${files//$'\n'/ }"
+        fi
+        count="$(grep -c . <<<"$files" || true)"
+        [ "$count" -gt 0 ] || result true "no changed files listed"
+        [ "$count" -lt 300 ] || result true "$count files, more than the API lists"
+
+        # The workflow running this, e.g. .github/workflows/ci.yml: a change to
+        # it is a CI change, and it should run what it changes.
+        self="${GITHUB_WORKFLOW_REF#"${REPO}/"}"
+        self="${self%%@*}"
+
+        matches() { # $1 file, $2 newline-separated globs
+          local pat
+          while IFS= read -r pat; do
+            pat="${pat#"${pat%%[![:space:]]*}"}"; pat="${pat%"${pat##*[![:space:]]}"}"
+            [ -n "$pat" ] || continue
+            # shellcheck disable=SC2053 # unquoted on purpose: a glob
+            [[ "$1" == $pat ]] && return 0
+          done <<<"$2"
+          return 1
+        }
+
+        while IFS= read -r f; do
+          [ -n "$f" ] || continue
+          if [ "$f" = "$self" ]; then result true "$f is the running workflow"; fi
+          if matches "$f" "$ALWAYS_PATHS"; then result true "$f is in always_paths"; fi
+          if ! matches "$f" "$IGNORE_PATHS"; then result true "$f is not in ignore_paths"; fi
+        done <<<"$files"
+        result false "all $count changed files are in ignore_paths"

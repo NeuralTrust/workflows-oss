@@ -12,7 +12,7 @@
 #
 # Usage:
 #   - name: Set up Node project
-#     uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v1.0.0
+#     uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v1.3.0
 #     with:
 #       node-version-file: .nvmrc
 #       package-manager: npm
@@ -74,7 +74,7 @@ runs:
     # pnpm must be on PATH before setup-node can cache its store.
     - name: Set up pnpm
       if: inputs.package-manager == 'pnpm'
-      uses: pnpm/action-setup@v6
+      uses: pnpm/action-setup@v6.1.1
       with:
         version: ${{ inputs.pnpm-version }}
         package_json_file: ${{ inputs.working-directory }}/package.json
@@ -107,7 +107,7 @@ runs:
     - name: Install Node dependencies (cached node_modules)
       id: deps
       if: inputs.node-modules-cache == 'true'
-      uses: NeuralTrust/workflows-oss/.github/actions/setup-node-deps@v1.0.0
+      uses: NeuralTrust/workflows-oss/.github/actions/setup-node-deps@v1.3.0
       with:
         working-directory: ${{ inputs.working-directory }}
         package-manager: ${{ inputs.package-manager }}

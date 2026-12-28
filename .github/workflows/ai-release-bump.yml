@@ -1,8 +1,11 @@
 # ==============================================================================
 # Reusable Workflow: AI-Powered Semantic Version Bump
 # ==============================================================================
-# Analyzes commits since the last release using OpenAI and determines the
-# appropriate semver bump (major, minor, patch) per https://semver.org/
+# Determines the semver bump (major, minor, patch) per https://semver.org/ from
+# the commits since the last release. The Conventional Commits set a floor
+# (`type!:` or a `BREAKING CHANGE:` footer is major, `feat:` is minor, anything
+# else is patch) and an OpenAI model may only raise it. When the call fails, the
+# floor decides, so a marked feature or breaking change is never mislabeled.
 #
 # Creates a GitHub Release with the new version tag. The release event then
 # triggers the repo's release.yml workflow for building and deploying.
@@ -10,8 +13,8 @@
 # Job graph:
 #   bump ──► publish (tag + Release + version files)
 #              ├──► notify-failure (Slack + reason)
-#              └──► notify-degraded (Slack: the bump could not be classified
-#                   and fell back to default_bump)
+#              └──► notify-degraded (Slack: the bump came from the commits
+#                   only: the model gave no answer)
 #
 # `bump` only COMPUTES the next version; nothing is tagged, committed or
 # published until `publish`. This public variant has no image-scan gate: a
@@ -52,7 +55,7 @@ on:
         type: string
         default: 'gpt-5.6-luna'
       default_bump:
-        description: 'Default bump type if AI classification fails'
+        description: 'Lowest bump to use when the AI classification fails. The commits can still raise it: a marked feature is at least minor and a marked breaking change is major.'
         required: false
         type: string
         default: 'patch'
@@ -107,7 +110,7 @@ on:
         description: 'Deprecated: PAT used only when DEPLOY_APP_* is not passed (AUT-1547).'
       SLACK_WEBHOOK_URL:
         required: false
-        description: 'Slack Incoming Webhook URL. Used when release creation fails, or when a release ships with the default bump because classification failed.'
+        description: 'Slack Incoming Webhook URL. Used when release creation fails, or when a release ships without the AI classification because the call failed.'
     outputs:
       new_version:
         description: 'The new version tag (e.g., v1.2.3)'
@@ -133,8 +136,9 @@ jobs:
       skip: ${{ steps.bump-guard.outputs.skip }}
       has_commits: ${{ steps.commits.outputs.has_commits }}
       new_version: ${{ steps.version.outputs.new_version }}
-      bump_type: ${{ steps.ai.outputs.bump_type }}
-      reason: ${{ steps.ai.outputs.reason }}
+      bump_type: ${{ steps.decide.outputs.bump_type }}
+      reason: ${{ steps.decide.outputs.reason }}
+      decided_by: ${{ steps.decide.outputs.decided_by }}
       degraded: ${{ steps.ai.outputs.degraded }}
       previous_version: ${{ steps.latest-tag.outputs.tag }}
       commit_log: ${{ steps.commits.outputs.log }}
@@ -175,8 +179,9 @@ jobs:
         id: latest-tag
         if: steps.bump-guard.outputs.skip != 'true'
         run: |
-          # Find the latest semver tag (v*.*.*)
-          LATEST_TAG=$(git tag -l '${{ inputs.tag_prefix }}*' --sort=-v:refname | head -1)
+          # Latest version tag. The digit after the prefix keeps out nested Go
+          # module tags: 'v*' also matches 'verify/v0.1.0'.
+          LATEST_TAG=$(git tag -l '${{ inputs.tag_prefix }}[0-9]*' --sort=-v:refname | head -1)
 
           if [ -z "$LATEST_TAG" ]; then
             echo "No previous version tags found."
@@ -230,7 +235,7 @@ jobs:
             echo "${EOF}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: AI determines semver bump
+      - name: AI classifies the release
         id: ai
         if: steps.bump-guard.outputs.skip != 'true' && steps.commits.outputs.has_commits == 'true'
         env:
@@ -248,16 +253,15 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           }
 
-          # Every fallback goes through here: the release still ships with
-          # default_bump, but the cause is an error annotation, a `degraded`
-          # output (release-notes notice + notify-degraded Slack post), never a
+          # Every fallback goes through here: the release still ships, with the
+          # bump the commits require (see "Decide the bump"), but the cause is an
+          # error annotation and a `degraded` output (release-notes notice +
+          # notify-degraded Slack post), never a
           # silent warning. The provider's raw error text is not logged: it can
           # echo part of the API key into logs that are public in public repos.
           fallback() {
             local cause="$1"
-            echo "::error::Version bump not classified (${cause}); defaulting to ${{ inputs.default_bump }}"
-            echo "bump_type=${{ inputs.default_bump }}" >> "$GITHUB_OUTPUT"
-            write_output "reason" "automatic classification unavailable, defaulting to ${{ inputs.default_bump }}"
+            echo "::error::The model did not classify this release (${cause}); the commit types decide the bump"
             write_output "degraded" "$cause"
             exit 0
           }
@@ -351,15 +355,25 @@ jobs:
 
           LOG_REASON=$(printf '%s' "$REASON" | sed 's/^::/: :/')
           echo "AI classification: $BUMP_TYPE — $LOG_REASON"
-          echo "bump_type=${BUMP_TYPE}" >> "$GITHUB_OUTPUT"
-          write_output "reason" "$REASON"
+          echo "model_bump=${BUMP_TYPE}" >> "$GITHUB_OUTPUT"
+          write_output "model_reason" "$REASON"
+
+      - name: Decide the bump
+        id: decide
+        if: steps.bump-guard.outputs.skip != 'true' && steps.commits.outputs.has_commits == 'true'
+        uses: NeuralTrust/workflows-oss/.github/actions/semver-bump@v1.3.0
+        with:
+          previous_tag: ${{ steps.latest-tag.outputs.tag }}
+          model_bump: ${{ steps.ai.outputs.model_bump }}
+          model_reason: ${{ steps.ai.outputs.model_reason }}
+          default_bump: ${{ inputs.default_bump }}
 
       - name: Compute new version
         id: version
         if: steps.bump-guard.outputs.skip != 'true' && steps.commits.outputs.has_commits == 'true'
         run: |
           CURRENT="${{ steps.latest-tag.outputs.version }}"
-          BUMP="${{ steps.ai.outputs.bump_type }}"
+          BUMP="${{ steps.decide.outputs.bump_type }}"
           PREFIX="${{ inputs.tag_prefix }}"
 
           # Handle initial version (no previous tags)
@@ -432,7 +446,7 @@ jobs:
       # do not trigger release.yml.
       - name: GitHub token
         id: token
-        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.3.0
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
@@ -542,7 +556,7 @@ jobs:
 
       - name: Commit and push version files
         id: commit-version
-        uses: NeuralTrust/workflows-oss/.github/actions/git-commit-push@v1.0.0
+        uses: NeuralTrust/workflows-oss/.github/actions/git-commit-push@v1.3.0
         with:
           branch: ${{ github.ref_name }}
           message: "chore: bump version to ${{ needs.bump.outputs.new_version }}"
@@ -555,6 +569,7 @@ jobs:
           VERSION: ${{ needs.bump.outputs.new_version }}
           BUMP: ${{ needs.bump.outputs.bump_type }}
           REASON: ${{ needs.bump.outputs.reason }}
+          DECIDED_BY: ${{ needs.bump.outputs.decided_by }}
           DEGRADED: ${{ needs.bump.outputs.degraded }}
           PREVIOUS: ${{ needs.bump.outputs.previous_version }}
           VERSION_COMMIT_SHA: ${{ steps.commit-version.outputs.sha }}
@@ -572,14 +587,21 @@ jobs:
           NOTICE=""
           if [ -n "$DEGRADED" ]; then
             NOTICE="> [!WARNING]
-          > The version bump was not classified automatically, so this release defaulted to **${BUMP}**. Check the commits below for new features or breaking changes before upgrading."
+          > The model did not classify this release, so only features and breaking changes marked in the commits count. Check the commits below for unmarked ones before upgrading."
           fi
+          case "$DECIDED_BY" in
+            commits)      RULE="the commit types" ;;
+            model)        RULE="the model, which can only raise what the commit types require" ;;
+            default_bump) RULE="the default bump, because the model gave no answer" ;;
+          esac
           cat > "$RELEASE_NOTES" << EOF
           ## What changed
 
           ${NOTICE}
 
           **${BUMP} release** — ${REASON}
+
+          Bump decided by ${RULE}.
 
           ### Commits
 
@@ -604,7 +626,8 @@ jobs:
             echo "- **Version:** \`${VERSION}\`"
             echo "- **Bump:** ${BUMP}"
             echo "- **Reason:** ${REASON}"
-            [ -n "${DEGRADED}" ] && echo "- **:warning: Bump not classified:** ${DEGRADED}"
+            echo "- **Decided by:** ${RULE}"
+            [ -n "${DEGRADED}" ] && echo "- **:warning: Not classified by the model:** ${DEGRADED}"
             echo "- **Previous:** \`${PREVIOUS:-none}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -695,11 +718,11 @@ jobs:
             )" || echo "::warning::Slack notification failed"
 
   # ============================================================================
-  # Job 6: Slack + summary when a release shipped with the default bump
+  # Job 6: Slack + summary when a release shipped without the model's answer
   # ============================================================================
-  # A release whose bump could not be classified still ships (delivery never
-  # waits on the classifier), but someone has to look: the version may be too
-  # low for the features or breaking changes it carries, and the cause (an
+  # The release still ships (delivery never waits on the classifier) with the
+  # bump its commits require, but someone has to look: the version is too low if
+  # a feature or breaking change is not marked in a commit, and the cause (an
   # expired key, a model change) keeps failing every release until fixed.
   notify-degraded:
     name: Notify Unclassified Bump
@@ -723,7 +746,7 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          echo "::error::Release ${VERSION} shipped as ${BUMP} without classification: ${CAUSE}"
+          echo "::error::Release ${VERSION} shipped as ${BUMP} without the model's classification: ${CAUSE}"
 
           if [ -z "$SLACK_WEBHOOK_URL" ]; then
             echo "::warning::No Slack webhook configured; the unclassified bump was not posted to Slack."
@@ -746,12 +769,12 @@ jobs:
                       "type": "section",
                       "text": {
                         "type": "mrkdwn",
-                        "text": (":warning: *Release shipped with the default bump* | `" + $repo + "` `" + $version + "` (" + $bump + ")")
+                        "text": (":warning: *Release shipped without the AI classification* | `" + $repo + "` `" + $version + "` (" + $bump + ")")
                       }
                     },
                     {
                       "type": "section",
-                      "text": {"type": "mrkdwn", "text": ("*Cause:* " + $cause + "\nCheck whether the version should have been minor or major, and fix the cause: every release falls back until it is.")}
+                      "text": {"type": "mrkdwn", "text": ("*Cause:* " + $cause + "\nThe commit types decided the bump. Check for features or breaking changes that no commit marks, and fix the cause: every release falls back until it is.")}
                     },
                     {
                       "type": "section",
