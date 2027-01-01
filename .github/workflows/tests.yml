@@ -421,7 +421,7 @@ jobs:
     steps:
       - name: Code changed
         id: changed
-        uses: NeuralTrust/workflows-oss/.github/actions/code-changed@v1.3.0
+        uses: NeuralTrust/workflows-oss/.github/actions/code-changed@v2.0.0
         with:
           ignore_paths: ${{ inputs.ignore_paths }}
 
@@ -442,7 +442,7 @@ jobs:
     steps:
       - name: GitHub token for private repositories
         id: gh-token
-        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.3.0
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v2.0.0
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
@@ -528,7 +528,7 @@ jobs:
       # ---- Kreuzberg FFI + Tesseract (lint needs CGO for compilation) ----
       - name: Setup Kreuzberg FFI and Tesseract
         if: inputs.language == 'go' && inputs.kreuzberg_enabled
-        uses: NeuralTrust/workflows-oss/.github/actions/setup-kreuzberg@v1.3.0
+        uses: NeuralTrust/workflows-oss/.github/actions/setup-kreuzberg@v2.0.0
         with:
           version: ${{ inputs.kreuzberg_version }}
 
@@ -637,7 +637,7 @@ jobs:
       # ---- Node ----
       - name: Set up Node project
         if: inputs.language == 'node'
-        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v1.3.0
+        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v2.0.0
         with:
           node-version: ${{ inputs.language_version }}
           node-version-file: ${{ inputs.language_version_file }}
@@ -727,7 +727,7 @@ jobs:
     steps:
       - name: GitHub token for private repositories
         id: gh-token
-        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.3.0
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v2.0.0
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
@@ -773,7 +773,7 @@ jobs:
           fi
 
       - name: Set up Node project
-        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v1.3.0
+        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v2.0.0
         with:
           node-version: ${{ inputs.language_version }}
           node-version-file: ${{ inputs.language_version_file }}
@@ -825,7 +825,7 @@ jobs:
     steps:
       - name: GitHub token for private repositories
         id: gh-token
-        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.3.0
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v2.0.0
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
@@ -1108,7 +1108,7 @@ jobs:
       # ---- Kreuzberg FFI + Tesseract ----
       - name: Setup Kreuzberg FFI and Tesseract
         if: inputs.language == 'go' && inputs.kreuzberg_enabled
-        uses: NeuralTrust/workflows-oss/.github/actions/setup-kreuzberg@v1.3.0
+        uses: NeuralTrust/workflows-oss/.github/actions/setup-kreuzberg@v2.0.0
         with:
           version: ${{ inputs.kreuzberg_version }}
 
@@ -1132,7 +1132,7 @@ jobs:
       # ---- Node ----
       - name: Set up Node project
         if: inputs.language == 'node'
-        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v1.3.0
+        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v2.0.0
         with:
           node-version: ${{ inputs.language_version }}
           node-version-file: ${{ inputs.language_version_file }}
@@ -1378,7 +1378,7 @@ jobs:
     steps:
       - name: GitHub token for private repositories
         id: gh-token
-        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v1.3.0
+        uses: NeuralTrust/workflows-oss/.github/actions/ci-token@v2.0.0
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
@@ -1401,7 +1401,7 @@ jobs:
 
       # Merge commands such as `vitest --merge-reports` need the project's deps.
       - name: Set up Node project
-        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v1.3.0
+        uses: NeuralTrust/workflows-oss/.github/actions/setup-node-project@v2.0.0
         with:
           node-version: ${{ inputs.language_version }}
           node-version-file: ${{ inputs.language_version_file }}
