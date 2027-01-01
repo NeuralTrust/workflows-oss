@@ -219,7 +219,7 @@ on:
       # Go module access (Gosec and govulncheck)
       # ======================================================================
       go_private_modules:
-        description: 'Enable private Go module access for github.com/NeuralTrust/* (Go scanners must compile the packages they analyse). Requires DEPLOY_APP_ID / DEPLOY_APP_PRIVATE_KEY (or the deprecated GH_TOKEN).'
+        description: 'Enable private Go module access for github.com/NeuralTrust/* (Go scanners must compile the packages they analyse). Requires DEPLOY_APP_ID / DEPLOY_APP_PRIVATE_KEY.'
         required: false
         type: boolean
         default: false
@@ -286,9 +286,6 @@ on:
       DEPLOY_APP_PRIVATE_KEY:
         required: false
         description: 'Private key for DEPLOY_APP_ID.'
-      GH_TOKEN:
-        required: false
-        description: 'Deprecated: PAT used for private Go modules only when DEPLOY_APP_* is not passed (AUT-1547).'
 
 # No workflow-level `concurrency:` here — a reusable workflow cannot key a group
 # per calling job (github.run_id/workflow/ref are identical across sibling and
@@ -574,7 +571,6 @@ jobs:
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
-          fallback_token: ${{ secrets.GH_TOKEN }}
           repositories: '*'
           permission_contents: read
           purpose: private module access
@@ -658,7 +654,6 @@ jobs:
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
-          fallback_token: ${{ secrets.GH_TOKEN }}
           repositories: '*'
           permission_contents: read
           purpose: private module access
