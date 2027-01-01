@@ -398,9 +398,6 @@ on:
       DEPLOY_APP_PRIVATE_KEY:
         required: false
         description: 'Private key for DEPLOY_APP_ID.'
-      GH_TOKEN:
-        required: false
-        description: 'Deprecated: PAT used for private repositories only when DEPLOY_APP_* is not passed (AUT-1547).'
       TEST_SECRETS:
         required: false
         description: 'Additional secrets as KEY=VALUE pairs (one per line), exported as env vars'
@@ -449,7 +446,6 @@ jobs:
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
-          fallback_token: ${{ secrets.GH_TOKEN }}
           repositories: '*'
           permission_contents: read
           purpose: private module access
@@ -735,7 +731,6 @@ jobs:
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
-          fallback_token: ${{ secrets.GH_TOKEN }}
           repositories: '*'
           permission_contents: read
           purpose: private module access
@@ -834,7 +829,6 @@ jobs:
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
-          fallback_token: ${{ secrets.GH_TOKEN }}
           repositories: '*'
           permission_contents: read
           purpose: private module access
@@ -1388,7 +1382,6 @@ jobs:
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
-          fallback_token: ${{ secrets.GH_TOKEN }}
           repositories: '*'
           permission_contents: read
           purpose: private module access

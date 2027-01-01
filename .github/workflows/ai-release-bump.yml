@@ -32,9 +32,7 @@
 #
 # Note: the bump commit, tag and release are made with a GitHub App token
 #       (DEPLOY_APP_*), not GITHUB_TOKEN, so the release event triggers
-#       release.yml; the main and v* tag rulesets exempt the App. GH_TOKEN (a
-#       PAT) is the deprecated fallback until every caller passes the App
-#       (AUT-1547).
+#       release.yml; the main and v* tag rulesets exempt the App.
 #
 # Loop guard: pushes whose head commit message starts with `chore: bump version`
 # or `docs(changelog):` exit early (see bump-guard). The first covers the
@@ -105,9 +103,6 @@ on:
       DEPLOY_APP_PRIVATE_KEY:
         required: false
         description: 'Private key for DEPLOY_APP_ID.'
-      GH_TOKEN:
-        required: false
-        description: 'Deprecated: PAT used only when DEPLOY_APP_* is not passed (AUT-1547).'
       SLACK_WEBHOOK_URL:
         required: false
         description: 'Slack Incoming Webhook URL. Used when release creation fails, or when a release ships without the AI classification because the call failed.'
@@ -450,7 +445,6 @@ jobs:
         with:
           app_id: ${{ secrets.DEPLOY_APP_ID }}
           private_key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
-          fallback_token: ${{ secrets.GH_TOKEN }}
           permission_contents: write
           purpose: version bump push, tag and release
 

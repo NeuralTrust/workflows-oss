@@ -1,8 +1,8 @@
 name: CI GitHub token
 description: >-
   Mint a short-lived GitHub App installation token for this job, scoped to the
-  repositories and permissions it needs. Falls back to a legacy token (the
-  GH_TOKEN PAT) with a warning while callers migrate (AUT-1547).
+  repositories and permissions it needs. The token is empty when the App is not
+  configured or cannot mint.
 
 # Why an App token and not github.token: a push, tag or release made with
 # github.token does not trigger other workflows (release: published, push), and
@@ -21,12 +21,6 @@ inputs:
     description: GitHub App private key (secrets.DEPLOY_APP_PRIVATE_KEY).
     required: false
     default: ''
-  fallback_token:
-    description: >-
-      Token used when the App is not configured or cannot mint (secrets.GH_TOKEN).
-      Removed once every caller passes the App (AUT-1547).
-    required: false
-    default: ''
   repositories:
     description: >-
       Comma-separated repository names (no owner) the token may reach. Empty
@@ -43,16 +37,16 @@ inputs:
     required: false
     default: ''
   purpose:
-    description: What the token is for, shown in the fallback warning.
+    description: What the token is for, shown in the log.
     required: false
     default: this job
 
 outputs:
   token:
-    description: The App token, else the fallback token, else empty.
-    value: ${{ steps.app.outputs.token || steps.pick.outputs.fallback }}
+    description: The App token, or empty.
+    value: ${{ steps.app.outputs.token }}
   source:
-    description: app, fallback or none.
+    description: app or none.
     value: ${{ steps.pick.outputs.source }}
 
 runs:
@@ -89,38 +83,24 @@ runs:
         permission-contents: ${{ inputs.permission_contents }}
         permission-pull-requests: ${{ inputs.permission_pull_requests }}
 
-    - name: Pick token
+    - name: Report token source
       id: pick
       shell: bash
       env:
         APP_OUTCOME: ${{ steps.app.outcome }}
         APP_SLUG: ${{ steps.app.outputs.app-slug }}
-        FALLBACK: ${{ inputs.fallback_token }}
         PURPOSE: ${{ inputs.purpose }}
         SCOPE: ${{ steps.scope.outputs.repositories || '(all installed repositories)' }}
       run: |
         set -euo pipefail
         if [ "$APP_OUTCOME" = "success" ]; then
           echo "source=app" >> "$GITHUB_OUTPUT"
-          echo "fallback=" >> "$GITHUB_OUTPUT"
           echo "GitHub token for ${PURPOSE}: ${APP_SLUG}[bot], repositories: ${SCOPE}."
           exit 0
         fi
+        echo "source=none" >> "$GITHUB_OUTPUT"
         if [ "$APP_OUTCOME" = "failure" ]; then
-          why="the App could not mint a token (check that it is installed on ${SCOPE} with the permissions asked for)"
+          echo "::warning title=No GitHub token::${PURPOSE}: the App could not mint a token (check that it is installed on ${SCOPE} with the permissions asked for)."
         else
-          why="DEPLOY_APP_ID / DEPLOY_APP_PRIVATE_KEY are not passed"
-        fi
-        if [ -n "$FALLBACK" ]; then
-          echo "::warning title=GitHub token fallback::${PURPOSE}: ${why}; using GH_TOKEN. Pass DEPLOY_APP_ID and DEPLOY_APP_PRIVATE_KEY instead (AUT-1547)."
-          echo "source=fallback" >> "$GITHUB_OUTPUT"
-          {
-            echo "fallback<<__CI_TOKEN_EOF__"
-            echo "$FALLBACK"
-            echo "__CI_TOKEN_EOF__"
-          } >> "$GITHUB_OUTPUT"
-        else
-          echo "::notice title=No GitHub token::${PURPOSE}: ${why}, and no GH_TOKEN fallback."
-          echo "source=none" >> "$GITHUB_OUTPUT"
-          echo "fallback=" >> "$GITHUB_OUTPUT"
+          echo "::notice title=No GitHub token::${PURPOSE}: DEPLOY_APP_ID / DEPLOY_APP_PRIVATE_KEY are not passed."
         fi
